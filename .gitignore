@@ -1,0 +1,13 @@
+# Node
+node_modules/
+npm-debug.log
+yarn-error.log
+package-lock.json  # opcional subir, mas normalmente sim
+# Build / output
+dist/
+build/
+# Env
+.env
+# OS
+.DS_Store
+Thumbs.db
