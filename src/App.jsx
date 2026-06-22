@@ -1,5 +1,8 @@
 import React from 'react';
 import { useState, useEffect, useMemo } from "react";
+import { BalanceCard } from "./components/BalanceCard";
+import { CreditDebitHistory } from "./components/CreditDebitHistory";
+import { notifyNegativeBalance, sendNotification } from "./utils/notifications";
 
 const CATEGORIES = [
   { id: "moradia", label: "Moradia", icon: "🏠", color: "#6366f1" },
@@ -57,8 +60,25 @@ export default function App() {
   const [modal, setModal] = useState(null); // null | 'addTx' | 'addFixed' | 'income' | 'export'
   const [form, setForm] = useState({});
   const [selectedMonth, setSelectedMonth] = useState(currentMonthKey());
+  const [lastBalance, setLastBalance] = useState(null);
 
   useEffect(() => { saveData(data); }, [data]);
+
+  // Monitorar saldo e enviar notificações
+ /*
+  useEffect(() => {
+    if (lastBalance !== null && balance !== lastBalance) {
+      if (balance < 0 && lastBalance >= 0) {
+        // Saldo ficou negativo
+        notifyNegativeBalance(balance);
+      } else if (balance < -500 && lastBalance > balance) {
+        // Saldo ficou muito negativo
+        notifyNegativeBalance(balance);
+      }
+    }
+    setLastBalance(balance);
+  }, [lastBalance]);
+  */
 
   const curMonth = selectedMonth;
 
@@ -197,7 +217,20 @@ export default function App() {
   const maxBar = Math.max(...history.map(h => Math.max(h.expenses, h.income)), 1);
 
   return (
-    <div style={{ fontFamily: "'Inter', system-ui, sans-serif", background: "#0f172a", minHeight: "100vh", color: "#f1f5f9", maxWidth: 480, margin: "0 auto", paddingBottom: 80 }}>
+    <div style={{ 
+      fontFamily: "'Inter', system-ui, sans-serif", 
+      background: "#0f172a", 
+      minHeight: "100vh", 
+      height: "100%",
+      width: "100%",
+      maxWidth: "100vw",
+      color: "#f1f5f9", 
+      margin: 0,
+      padding: 0,
+      display: "flex",
+      flexDirection: "column",
+      overflow: "hidden"
+    }}>
 
       {/* Header */}
       <div style={{ background: "linear-gradient(135deg, #1e293b 0%, #0f172a 100%)", padding: "20px 20px 16px", borderBottom: "1px solid #1e293b" }}>
@@ -230,19 +263,25 @@ export default function App() {
           ))}
         </div>
       </div>
+      {/* Main Content - Scrollable */}
+      <div style={{ 
+        flex: 1, 
+        overflowY: "auto",
+        overflowX: "hidden",
+        width: "100%",
+        WebkitOverflowScrolling: "touch",
+        scrollBehavior: "smooth",
+        paddingBottom: "80px"
+      }}>
 
       {/* Cards */}
       {tab === "dashboard" && (
         <div style={{ padding: "16px 16px 0" }}>
-          {/* Balance card */}
-          <div style={{ background: balance >= 0 ? "linear-gradient(135deg, #059669 0%, #047857 100%)" : "linear-gradient(135deg, #dc2626 0%, #b91c1c 100%)", borderRadius: 16, padding: 20, marginBottom: 12 }}>
-            <div style={{ fontSize: 12, color: "rgba(255,255,255,0.7)", marginBottom: 4 }}>Saldo do mês</div>
-            <div style={{ fontSize: 34, fontWeight: 900, color: "#fff" }}>{fmt(balance)}</div>
-            <div style={{ display: "flex", gap: 16, marginTop: 12 }}>
-              <div><div style={{ fontSize: 11, color: "rgba(255,255,255,0.6)" }}>Receita</div><div style={{ fontSize: 14, fontWeight: 700, color: "#fff" }}>{fmt(totalIncome)}</div></div>
-              <div><div style={{ fontSize: 11, color: "rgba(255,255,255,0.6)" }}>Gasto Total</div><div style={{ fontSize: 14, fontWeight: 700, color: "#fff" }}>{fmt(totalExpenses)}</div></div>
-            </div>
-          </div>
+          {/* Balance Card Component */}
+          <BalanceCard balance={balance} totalIncome={totalIncome} totalExpenses={totalExpenses} fmt={fmt} />
+
+          {/* Histórico de Crédito/Débito */}
+          <CreditDebitHistory history={history} fmt={fmt} MONTHS={MONTHS} />
 
           {/* Previsão */}
           <div style={{ background: "#1e293b", borderRadius: 16, padding: 16, marginBottom: 12, border: "1px solid #334155" }}>
@@ -397,7 +436,19 @@ export default function App() {
       )}
 
       {/* Bottom Nav */}
-      <div style={{ position: "fixed", bottom: 0, left: "50%", transform: "translateX(-50%)", width: "100%", maxWidth: 480, background: "#1e293b", borderTop: "1px solid #334155", display: "flex", padding: "8px 0 12px" }}>
+      <div style={{ 
+        position: "fixed", 
+        bottom: 0, 
+        left: 0,
+        right: 0,
+        width: "100%",
+        maxWidth: "100vw",
+        background: "#1e293b", 
+        borderTop: "1px solid #334155", 
+        display: "flex", 
+        padding: "8px 0 max(12px, env(safe-area-inset-bottom))",
+        zIndex: 50
+      }}>
         {[
           { id: "dashboard", icon: "📊", label: "Resumo" },
           { id: "fixed", icon: "🔒", label: "Fixos" },
@@ -420,6 +471,121 @@ export default function App() {
       {modal && (
         <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.7)", display: "flex", alignItems: "flex-end", zIndex: 100 }} onClick={() => setModal(null)}>
           <div style={{ background: "#1e293b", borderRadius: "20px 20px 0 0", padding: 24, width: "100%", maxWidth: 480, margin: "0 auto" }} onClick={e => e.stopPropagation()}>
+
+            {/* Add Transaction */}
+            {modal === "addTx" && (
+              <>
+                <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 16 }}>Novo Lançamento</div>
+                <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+                  {["expense", "income"].map(tp => (
+                    <button key={tp} onClick={() => setForm(f => ({ ...f, type: tp }))}
+                      style={{ flex: 1, padding: 10, borderRadius: 10, border: "none", cursor: "pointer", fontWeight: 700, fontSize: 13,
+                        background: form.type === tp ? (tp === "expense" ? "#dc2626" : "#059669") : "#334155",
+                        color: form.type === tp ? "#fff" : "#94a3b8" }}>
+                      {tp === "expense" ? "Gasto" : "Receita"}
+                    </button>
+                  ))}
+                </div>
+                <input placeholder="Descrição" value={form.desc || ""} onChange={e => setForm(f => ({ ...f, desc: e.target.value }))}
+                  style={inputStyle} />
+                <input placeholder="Valor" type="number" value={form.amount || ""} onChange={e => setForm(f => ({ ...f, amount: e.target.value }))}
+                  style={inputStyle} />
+                <select value={form.category || ""} onChange={e => setForm(f => ({ ...f, category: e.target.value }))} style={inputStyle}>
+                  <option value="">Categoria</option>
+                  {CATEGORIES.map(c => <option key={c.id} value={c.id}>{c.icon} {c.label}</option>)}
+                </select>
+                <input type="date" value={form.date || today()} onChange={e => setForm(f => ({ ...f, date: e.target.value }))} style={inputStyle} />
+                <button onClick={addTransaction} style={btnStyle}>Adicionar</button>
+              </>
+            )}
+
+            {/* Add Fixed */}
+            {modal === "addFixed" && (
+              <>
+                <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 16 }}>Novo Gasto Fixo</div>
+                <input placeholder="Ex: Aluguel, Netflix..." value={form.desc || ""} onChange={e => setForm(f => ({ ...f, desc: e.target.value }))} style={inputStyle} />
+                <input placeholder="Valor mensal" type="number" value={form.amount || ""} onChange={e => setForm(f => ({ ...f, amount: e.target.value }))} style={inputStyle} />
+                <select value={form.category || ""} onChange={e => setForm(f => ({ ...f, category: e.target.value }))} style={inputStyle}>
+                  <option value="">Categoria</option>
+                  {CATEGORIES.map(c => <option key={c.id} value={c.id}>{c.icon} {c.label}</option>)}
+                </select>
+                <input placeholder="Dia do vencimento (1-31)" type="number" min="1" max="31" value={form.day || ""} onChange={e => setForm(f => ({ ...f, day: e.target.value }))} style={inputStyle} />
+                <button onClick={addFixed} style={btnStyle}>Adicionar Fixo</button>
+              </>
+            )}
+
+            {/* Set Income */}
+            {modal === "income" && (
+              <>
+                <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 16 }}>💰 Renda Mensal Base</div>
+                <div style={{ fontSize: 12, color: "#64748b", marginBottom: 12 }}>Defina sua renda fixa mensal. Receitas avulsas podem ser lançadas como transação.</div>
+                <input placeholder="Salário / Renda base" type="number" value={form.income || ""} onChange={e => setForm(f => ({ ...f, income: e.target.value }))} style={inputStyle} />
+                <button onClick={setIncome} style={btnStyle}>Salvar</button>
+              </>
+            )}
+
+            {/* Export / Import */}
+            {modal === "export" && (
+              <>
+                <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 4 }}>⚙️ Dados & Backup</div>
+                <div style={{ fontSize: 11, color: "#64748b", marginBottom: 16 }}>Versão {VERSION} • {data.transactions.length} transações</div>
+                <button onClick={exportData} style={{ ...btnStyle, background: "#1e40af", marginBottom: 10 }}>📤 Exportar Backup (JSON)</button>
+                <label style={{ ...btnStyle, background: "#334155", textAlign: "center", display: "block", cursor: "pointer" }}>
+                  📥 Importar Backup
+                  <input type="file" accept=".json" onChange={importData} style={{ display: "none" }} />
+                </label>
+                <div style={{ marginTop: 16, padding: 12, background: "#0f172a", borderRadius: 10 }}>
+                  <div style={{ fontSize: 11, color: "#64748b", marginBottom: 8 }}>💡 Como usar no iPhone:</div>
+                  <div style={{ fontSize: 11, color: "#94a3b8", lineHeight: 1.6 }}>
+                    1. Abra este app no Safari<br/>
+                    2. Toque em Compartilhar (□↑)<br/>
+                    3. "Adicionar à Tela de Início"<br/>
+                    4. Acesso rápido como app nativo!
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+      </div>
+
+      {/* Bottom Nav */}
+      <div style={{ 
+        position: "fixed", 
+        bottom: 0, 
+        left: 0,
+        right: 0,
+        width: "100%",
+        maxWidth: "100vw",
+        background: "#1e293b", 
+        borderTop: "1px solid #334155", 
+        display: "flex", 
+        padding: "8px 0 max(12px, env(safe-area-inset-bottom))",
+        zIndex: 50
+      }}>
+        {[
+          { id: "dashboard", icon: "📊", label: "Resumo" },
+          { id: "fixed", icon: "🔒", label: "Fixos" },
+          { id: "transactions", icon: "📋", label: "Lançamentos" },
+        ].map(t => (
+          <button key={t.id} onClick={() => setTab(t.id)}
+            style={{ flex: 1, background: "none", border: "none", cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center", gap: 2, opacity: tab === t.id ? 1 : 0.4 }}>
+            <div style={{ fontSize: 20 }}>{t.icon}</div>
+            <div style={{ fontSize: 10, color: tab === t.id ? "#6366f1" : "#64748b", fontWeight: tab === t.id ? 700 : 400 }}>{t.label}</div>
+          </button>
+        ))}
+        <button onClick={() => { setForm({ date: today(), type: "expense" }); setModal(tab === "fixed" ? "addFixed" : "addTx"); }}
+          style={{ flex: 1, background: "none", border: "none", cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center", gap: 2 }}>
+          <div style={{ width: 36, height: 36, background: "#6366f1", borderRadius: 12, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 22, color: "#fff", marginTop: -8, boxShadow: "0 4px 16px #6366f166" }}>+</div>
+          <div style={{ fontSize: 10, color: "#64748b" }}>Novo</div>
+        </button>
+      </div>
+
+      {/* Modals */}
+      {modal && (
+        <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.7)", display: "flex", alignItems: "flex-end", zIndex: 100 }} onClick={() => setModal(null)}>
+          <div style={{ background: "#1e293b", borderRadius: "20px 20px 0 0", padding: 24, width: "100%", maxWidth: "100vw", margin: "0 auto" }} onClick={e => e.stopPropagation()}>
 
             {/* Add Transaction */}
             {modal === "addTx" && (
