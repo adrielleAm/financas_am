@@ -1,679 +1,1766 @@
-import React from 'react';
-import { useState, useEffect, useMemo } from "react";
-import { BalanceCard } from "./components/BalanceCard";
-import { CreditDebitHistory } from "./components/CreditDebitHistory";
-import { notifyNegativeBalance, sendNotification } from "./utils/notifications";
+import { useState, useEffect, useMemo, useRef, createContext, useContext } from "react";
+import {
+  LayoutDashboard, ArrowDownCircle, ArrowUpCircle, BarChart3, Settings,
+  Plus, Moon, Sun, Eye, EyeOff, TrendingUp, TrendingDown, PiggyBank,
+  Calendar, Check, X, Bell, Utensils, Car, Heart, Film, MoreHorizontal,
+  ChevronRight, ChevronLeft, Home as HomeIcon, Trash2, User, ShieldCheck,
+  CreditCard, Palette, HelpCircle, LogOut, Search, Sparkles,
+  AlertTriangle, Repeat, Layers, Target, Copy, CalendarRange, Cloud,
+  Compass, PlusCircle, Inbox, ListFilter, Wand2,
+} from "lucide-react";
+import {
+  ResponsiveContainer, PieChart, Pie, Cell, LineChart, Line, XAxis, YAxis,
+  CartesianGrid, Tooltip, BarChart, Bar,
+} from "recharts";
 
-const CATEGORIES = [
-  { id: "moradia", label: "Moradia", icon: "🏠", color: "#6366f1" },
-  { id: "alimentacao", label: "Alimentação", icon: "🍽️", color: "#f59e0b" },
-  { id: "transporte", label: "Transporte", icon: "🚗", color: "#10b981" },
-  { id: "saude", label: "Saúde", icon: "❤️", color: "#ef4444" },
-  { id: "lazer", label: "Lazer", icon: "🎬", color: "#8b5cf6" },
-  { id: "educacao", label: "Educação", icon: "📚", color: "#3b82f6" },
-  { id: "assinaturas", label: "Assinaturas", icon: "📱", color: "#ec4899" },
-  { id: "outros", label: "Outros", icon: "💼", color: "#64748b" },
-];
+/* ============================================================================
+   CAMADA 1 — DOMÍNIO E CONSTANTES
+   Tipos (em comentário, já que é JS) e valores fixos do domínio financeiro.
+   ========================================================================== */
 
-const MONTHS = ["Jan","Fev","Mar","Abr","Mai","Jun","Jul","Ago","Set","Out","Nov","Dez"];
+/**
+ * Transaction  { id, type: 'receita'|'despesa', category, desc, amount, date,
+ *                installmentGroupId?, installmentIndex?, installmentTotal?, recurringId? }
+ * Budget       { id, category, limit }
+ * Goal         { id, name, target, saved, deadline? }
+ * RecurringRule{ id, type, category, desc, amount, dayOfMonth, lastGenerated: 'YYYY-MM', active }
+ */
 
-const VERSION = "1.0.0";
-
-const defaultData = {
-  version: VERSION,
-  income: 0,
-  transactions: [],
-  fixedExpenses: [],
-  budgets: {},
+const THEME = {
+  light: {
+    bg: "#F8FAFC", surface: "#FFFFFF", text: "#0F172A", text2: "#64748B",
+    border: "#E2E8F0", primary: "#2563EB", primarySoft: "#DBEAFE",
+    secondary: "#0F766E", success: "#22C55E", warning: "#F59E0B", danger: "#EF4444",
+  },
+  dark: {
+    bg: "#0F172A", surface: "#1E293B", text: "#F8FAFC", text2: "#94A3B8",
+    border: "#334155", primary: "#3B82F6", primarySoft: "#1E3A5F",
+    secondary: "#14B8A6", success: "#4ADE80", warning: "#FBBF24", danger: "#F87171",
+  },
 };
 
-function loadData() {
+const CATEGORIES = [
+  { id: "moradia", label: "Moradia", icon: HomeIcon, color: "primary" },
+  { id: "alimentacao", label: "Alimentação", icon: Utensils, color: "secondary" },
+  { id: "transporte", label: "Transporte", icon: Car, color: "warning" },
+  { id: "lazer", label: "Lazer", icon: Film, color: "danger" },
+  { id: "saude", label: "Saúde", icon: Heart, color: "success" },
+  { id: "outros", label: "Outros", icon: MoreHorizontal, color: "text2" },
+];
+const catById = (id) => CATEGORIES.find((c) => c.id === id) || CATEGORIES[5];
+
+const NAV = [
+  { id: "dashboard", label: "Início", icon: LayoutDashboard },
+  { id: "receitas", label: "Receitas", icon: ArrowUpCircle },
+  { id: "despesas", label: "Despesas", icon: ArrowDownCircle },
+  { id: "relatorios", label: "Relatórios", icon: BarChart3 },
+  { id: "config", label: "Ajustes", icon: Settings },
+];
+
+const fmt = (v) => (v ?? 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+const fmtShort = (v) => new Intl.NumberFormat("pt-BR", { notation: "compact", maximumFractionDigits: 1 }).format(v || 0);
+const pad2 = (n) => String(n).padStart(2, "0");
+const todayISO = () => new Date().toISOString().slice(0, 10);
+const fmtDate = (iso) => new Date(iso + "T00:00:00").toLocaleDateString("pt-BR", { day: "2-digit", month: "short" });
+function initials(name) {
+  const parts = (name || "").trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return "?";
+  return (parts[0][0] + (parts.length > 1 ? parts[parts.length - 1][0] : "")).toUpperCase();
+}
+
+/* ---- Notificações — adapter leve sobre a Notification API do navegador ----
+   Local apenas: como não há servidor de push, os alertas só disparam com
+   o app aberto. Sem suporte do navegador ou sem permissão concedida, cai
+   automaticamente para um toast dentro do próprio app. */
+function notificationsSupported() {
+  return typeof window !== "undefined" && "Notification" in window;
+}
+async function requestNotificationPermission() {
+  if (!notificationsSupported()) return "unsupported";
+  if (Notification.permission === "granted") return "granted";
   try {
-    const raw = localStorage.getItem("financas_app");
-    return raw ? { ...defaultData, ...JSON.parse(raw) } : defaultData;
-  } catch { return defaultData; }
+    return await Notification.requestPermission();
+  } catch {
+    return "denied";
+  }
 }
-
-function saveData(data) {
-  localStorage.setItem("financas_app", JSON.stringify(data));
-}
-
-function fmt(val) {
-  return new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(val || 0);
-}
-
-function today() {
-  return new Date().toISOString().slice(0, 10);
-}
-
-function monthKey(dateStr) {
-  return dateStr ? dateStr.slice(0, 7) : "";
-}
-
-function currentMonthKey() {
-  return today().slice(0, 7);
-}
-
-export default function App() {
-  const [data, setData] = useState(() => loadData());
-  const [tab, setTab] = useState("dashboard");
-  const [modal, setModal] = useState(null); // null | 'addTx' | 'addFixed' | 'income' | 'export'
-  const [form, setForm] = useState({});
-  const [selectedMonth, setSelectedMonth] = useState(currentMonthKey());
-  const [lastBalance, setLastBalance] = useState(null);
-
-  useEffect(() => { saveData(data); }, [data]);
-
-  // Monitorar saldo e enviar notificações
- /*
-  useEffect(() => {
-    if (lastBalance !== null && balance !== lastBalance) {
-      if (balance < 0 && lastBalance >= 0) {
-        // Saldo ficou negativo
-        notifyNegativeBalance(balance);
-      } else if (balance < -500 && lastBalance > balance) {
-        // Saldo ficou muito negativo
-        notifyNegativeBalance(balance);
-      }
+function sendNotification(title, body, onFallback) {
+  if (notificationsSupported() && Notification.permission === "granted") {
+    try {
+      new Notification(title, { body, icon: "/icon-192.png" });
+      return;
+    } catch {
+      /* segue para o fallback abaixo */
     }
-    setLastBalance(balance);
-  }, [lastBalance]);
-  */
+  }
+  onFallback?.(`${title} — ${body}`);
+}
 
-  const curMonth = selectedMonth;
+/* ============================================================================
+   CAMADA 2 — PERSISTÊNCIA (adapter)
+   Único ponto de contato com o armazenamento. Usa window.storage quando
+   disponível (dentro do ambiente de artifacts do Claude); fora dele — como
+   em produção na Vercel — cai automaticamente para localStorage, mantendo
+   os dados salvos por dispositivo/navegador. Trocar por sync em nuvem /
+   Open Finance no futuro exige mudar apenas este bloco — o resto do app
+   não sabe de onde os dados vêm.
+   ========================================================================== */
 
-  // Transações do mês selecionado
-  const monthTxs = useMemo(() =>
-    data.transactions.filter(t => monthKey(t.date) === curMonth),
-    [data.transactions, curMonth]
+const STORE_KEYS = {
+  settings: "settings", transactions: "transactions", budgets: "budgets",
+  goals: "goals", rules: "recurring-rules",
+};
+
+const LOCAL_PREFIX = "atlas:";
+const hasArtifactStorage = () => typeof window !== "undefined" && !!window.storage;
+const hasLocalStorage = () => typeof window !== "undefined" && !!window.localStorage;
+
+async function loadCollection(key, fallback) {
+  if (hasArtifactStorage()) {
+    try {
+      const res = await window.storage.get(key, false);
+      if (!res || res.value == null) return fallback;
+      return JSON.parse(res.value);
+    } catch {
+      return fallback;
+    }
+  }
+  if (hasLocalStorage()) {
+    try {
+      const raw = window.localStorage.getItem(LOCAL_PREFIX + key);
+      return raw == null ? fallback : JSON.parse(raw);
+    } catch {
+      return fallback;
+    }
+  }
+  return fallback;
+}
+async function saveCollection(key, value) {
+  if (hasArtifactStorage()) {
+    try {
+      await window.storage.set(key, JSON.stringify(value), false);
+    } catch (e) {
+      console.error("Falha ao salvar", key, e);
+    }
+    return;
+  }
+  if (hasLocalStorage()) {
+    try {
+      window.localStorage.setItem(LOCAL_PREFIX + key, JSON.stringify(value));
+    } catch (e) {
+      console.error("Falha ao salvar", key, e);
+    }
+  }
+}
+
+/* ============================================================================
+   CAMADA 3 — LÓGICA DE NEGÓCIO (pura, testável, sem dependência de UI)
+   ========================================================================== */
+
+function monthKey(input) {
+  if (typeof input === "string") return input.slice(0, 7);
+  return `${input.getFullYear()}-${pad2(input.getMonth() + 1)}`;
+}
+
+function addMonths(dateStr, n) {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const target = new Date(y, m - 1 + n, 1);
+  const lastDay = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
+  const day = Math.min(d, lastDay);
+  return `${target.getFullYear()}-${pad2(target.getMonth() + 1)}-${pad2(day)}`;
+}
+
+function monthsBetween(fromKey, toKey) {
+  let [y, m] = fromKey.split("-").map(Number);
+  const [ty, tm] = toKey.split("-").map(Number);
+  const months = [];
+  while (y < ty || (y === ty && m < tm)) {
+    m++; if (m > 12) { m = 1; y++; }
+    months.push(`${y}-${pad2(m)}`);
+  }
+  return months;
+}
+
+function sumAmount(txs) { return txs.reduce((s, t) => s + t.amount, 0); }
+
+function sumByCategory(txs) {
+  const out = {};
+  txs.forEach((t) => { out[t.category] = (out[t.category] || 0) + t.amount; });
+  return out;
+}
+
+function generateInstallments(base, count) {
+  const groupId = `inst-${Date.now()}`;
+  return Array.from({ length: count }, (_, i) => ({
+    id: Date.now() + i,
+    type: "despesa",
+    category: base.category,
+    desc: base.desc,
+    amount: Math.round((base.amount / count) * 100) / 100,
+    date: i === 0 ? base.date : addMonths(base.date, i),
+    installmentGroupId: groupId,
+    installmentIndex: i + 1,
+    installmentTotal: count,
+  }));
+}
+
+/** Gera as ocorrências de regras recorrentes que ainda não existem até o mês atual. Idempotente. */
+function generateRecurringOccurrences(rules, today = new Date()) {
+  const curKey = monthKey(today);
+  const newTxs = [];
+  const updatedRules = rules.map((rule) => {
+    if (!rule.active) return rule;
+    const missing = monthsBetween(rule.lastGenerated, curKey);
+    missing.forEach((mk) => {
+      const [y, m] = mk.split("-").map(Number);
+      const lastDay = new Date(y, m, 0).getDate();
+      const day = Math.min(rule.dayOfMonth, lastDay);
+      newTxs.push({
+        id: Date.now() + Math.random(),
+        type: rule.type, category: rule.category, desc: rule.desc, amount: rule.amount,
+        date: `${y}-${pad2(m)}-${pad2(day)}`, recurringId: rule.id,
+      });
+    });
+    return missing.length ? { ...rule, lastGenerated: curKey } : rule;
+  });
+  return { newTxs, updatedRules };
+}
+
+/** Insights locais — comparação simples mês atual x mês anterior. Sem chamadas externas. */
+function computeInsights(txs, today = new Date()) {
+  const curKey = monthKey(today);
+  const prevKey = monthKey(new Date(today.getFullYear(), today.getMonth() - 1, 1));
+  const curTxs = txs.filter((t) => monthKey(t.date) === curKey);
+  const prevTxs = txs.filter((t) => monthKey(t.date) === prevKey);
+  const curByCat = sumByCategory(curTxs.filter((t) => t.type === "despesa"));
+  const prevByCat = sumByCategory(prevTxs.filter((t) => t.type === "despesa"));
+
+  const changes = [];
+  Object.keys(curByCat).forEach((catId) => {
+    const cur = curByCat[catId], prev = prevByCat[catId] || 0;
+    if (prev > 0) {
+      const pct = Math.round(((cur - prev) / prev) * 100);
+      if (Math.abs(pct) >= 15) changes.push({ catId, pct });
+    }
+  });
+  changes.sort((a, b) => Math.abs(b.pct) - Math.abs(a.pct));
+
+  const insights = changes.slice(0, 2).map(({ catId, pct }) => ({
+    id: `cat-${catId}`,
+    tone: pct > 0 ? "warning" : "success",
+    Icon: pct > 0 ? TrendingUp : TrendingDown,
+    text: `Você gastou ${Math.abs(pct)}% ${pct > 0 ? "a mais" : "a menos"} com ${catById(catId).label} este mês${pct <= 0 ? " — ótimo trabalho!" : "."}`,
+  }));
+
+  const curReceita = sumAmount(curTxs.filter((t) => t.type === "receita"));
+  const curDespesa = sumAmount(curTxs.filter((t) => t.type === "despesa"));
+  if (curReceita > 0) {
+    const rate = (curReceita - curDespesa) / curReceita;
+    if (rate >= 0.2) insights.push({ id: "savings", tone: "success", Icon: PiggyBank, text: `Você está economizando ${Math.round(rate * 100)}% da sua renda este mês.` });
+    else if (rate < 0) insights.push({ id: "overspend", tone: "danger", Icon: AlertTriangle, text: "Suas despesas já ultrapassaram sua receita este mês." });
+  }
+  return insights.slice(0, 3);
+}
+
+function computeBudgetProgress(budgets, txs, today = new Date()) {
+  const curKey = monthKey(today);
+  const spentByCat = sumByCategory(txs.filter((t) => t.type === "despesa" && monthKey(t.date) === curKey));
+  return budgets.map((b) => {
+    const spent = spentByCat[b.category] || 0;
+    const pct = b.limit > 0 ? Math.min(spent / b.limit, 1.5) : 0;
+    return { ...b, spent, pct };
+  });
+}
+
+function isInRange(dateStr, range, customFrom, customTo, today = new Date()) {
+  const d = new Date(dateStr + "T00:00:00");
+  if (range === "today") return dateStr === todayISO();
+  if (range === "week") {
+    const diffDays = (today - d) / 86400000;
+    return diffDays >= 0 && diffDays < 7;
+  }
+  if (range === "month") return monthKey(dateStr) === monthKey(today);
+  if (range === "custom") {
+    if (!customFrom || !customTo) return true;
+    return dateStr >= customFrom && dateStr <= customTo;
+  }
+  return true;
+}
+
+function normalize(s) { return (s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, ""); }
+function searchTransactions(txs, query) {
+  const q = normalize(query);
+  if (!q) return [];
+  return txs.filter((t) => normalize(t.desc).includes(q) || normalize(catById(t.category).label).includes(q));
+}
+
+/* ---- Autoteste leve da lógica de negócio -------------------------------
+   O sandbox do artifact não roda Jest/Vitest, então validamos as funções
+   puras com console.assert em tempo de execução (uma vez, no primeiro
+   carregamento). Em um projeto real, este bloco vira testes de verdade
+   em lib/finance.test.js usando os mesmos casos. */
+function runSelfTests() {
+  const results = [];
+  const assert = (name, cond) => results.push({ name, pass: !!cond });
+
+  assert("addMonths avança mês simples", addMonths("2026-01-15", 1) === "2026-02-15");
+  assert("addMonths ajusta dia 31 em fevereiro", addMonths("2026-01-31", 1) === "2026-02-28");
+  assert("addMonths vira o ano", addMonths("2026-12-10", 1) === "2027-01-10");
+
+  const inst = generateInstallments({ category: "lazer", desc: "TV", amount: 1200, date: "2026-07-01" }, 3);
+  assert("generateInstallments cria N parcelas", inst.length === 3);
+  assert("generateInstallments soma o valor total", Math.round(inst.reduce((s, t) => s + t.amount, 0)) === 1200);
+  assert("generateInstallments numera parcelas", inst[2].installmentIndex === 3 && inst[2].installmentTotal === 3);
+
+  const rules = [{ id: "r1", type: "despesa", category: "moradia", desc: "Aluguel", amount: 1800, dayOfMonth: 5, lastGenerated: "2026-05", active: true }];
+  const { newTxs } = generateRecurringOccurrences(rules, new Date(2026, 6, 17));
+  assert("generateRecurringOccurrences preenche meses faltantes", newTxs.length === 2);
+
+  assert("monthsBetween calcula intervalo correto", monthsBetween("2026-05", "2026-07").join(",") === "2026-06,2026-07");
+
+  assert("isInRange filtra por mês", isInRange("2026-07-10", "month", null, null, new Date(2026, 6, 17)) === true);
+  assert("isInRange exclui mês diferente", isInRange("2026-06-10", "month", null, null, new Date(2026, 6, 17)) === false);
+
+  const fails = results.filter((r) => !r.pass);
+  // eslint-disable-next-line no-console
+  console[fails.length ? "warn" : "log"](
+    `[finance:self-tests] ${results.length - fails.length}/${results.length} ok`,
+    fails.length ? fails : ""
   );
+}
 
-  // Gastos fixos ativos
-  const activeFixed = data.fixedExpenses.filter(f => f.active !== false);
+/* ============================================================================
+   CAMADA 4 — DADOS INICIAIS (seed usado apenas no primeiro uso do app)
+   ========================================================================== */
 
-  // Totais do mês
-  const totalFixed = activeFixed.reduce((s, f) => s + (f.amount || 0), 0);
-  const totalVariable = monthTxs.filter(t => t.type === "expense").reduce((s, t) => s + t.amount, 0);
-  const totalIncome = monthTxs.filter(t => t.type === "income").reduce((s, t) => s + t.amount, 0) + data.income;
-  const totalExpenses = totalFixed + totalVariable;
-  const balance = totalIncome - totalExpenses;
+const SEED_TX = [
+  { id: 1, type: "despesa", category: "moradia", desc: "Aluguel", amount: 1800, date: "2026-07-05", recurringId: "rule-aluguel" },
+  { id: 2, type: "receita", category: "outros", desc: "Salário", amount: 6800, date: "2026-07-05", recurringId: "rule-salario" },
+  { id: 3, type: "despesa", category: "alimentacao", desc: "Supermercado", amount: 412.3, date: "2026-07-08" },
+  { id: 4, type: "despesa", category: "transporte", desc: "Combustível", amount: 220, date: "2026-07-09" },
+  { id: 5, type: "receita", category: "outros", desc: "Freelance design", amount: 1400, date: "2026-07-10" },
+  { id: 6, type: "despesa", category: "lazer", desc: "Cinema", amount: 68, date: "2026-07-11" },
+  { id: 7, type: "despesa", category: "saude", desc: "Farmácia", amount: 95.5, date: "2026-07-12" },
+  { id: 8, type: "despesa", category: "alimentacao", desc: "Restaurante", amount: 156, date: "2026-07-13" },
+  { id: 9, type: "despesa", category: "outros", desc: "Assinatura streaming", amount: 44.9, date: "2026-07-14" },
+  { id: 10, type: "receita", category: "outros", desc: "Reembolso", amount: 180, date: "2026-07-15" },
+  { id: 11, type: "despesa", category: "transporte", desc: "Uber", amount: 32.5, date: "2026-07-16" },
+  { id: 12, type: "despesa", category: "moradia", desc: "Conta de luz", amount: 210, date: "2026-07-16" },
+  { id: 13, type: "despesa", category: "lazer", desc: "Notebook (1/6)", amount: 583.33, date: "2026-07-02", installmentGroupId: "inst-seed", installmentIndex: 1, installmentTotal: 6 },
+  { id: 101, type: "despesa", category: "alimentacao", desc: "Supermercado", amount: 320, date: "2026-06-10" },
+  { id: 102, type: "despesa", category: "transporte", desc: "Combustível", amount: 260, date: "2026-06-12" },
+  { id: 103, type: "receita", category: "outros", desc: "Salário", amount: 6800, date: "2026-06-05", recurringId: "rule-salario" },
+  { id: 104, type: "despesa", category: "moradia", desc: "Aluguel", amount: 1800, date: "2026-06-05", recurringId: "rule-aluguel" },
+  { id: 105, type: "despesa", category: "lazer", desc: "Show", amount: 180, date: "2026-06-18" },
+];
 
-  // Gastos por categoria no mês
-  const byCat = useMemo(() => {
-    const map = {};
-    activeFixed.forEach(f => {
-      map[f.category] = (map[f.category] || 0) + f.amount;
-    });
-    monthTxs.filter(t => t.type === "expense").forEach(t => {
-      map[t.category] = (map[t.category] || 0) + t.amount;
-    });
-    return map;
-  }, [activeFixed, monthTxs]);
+const SEED_BUDGETS = [
+  { id: "b1", category: "alimentacao", limit: 800 },
+  { id: "b2", category: "transporte", limit: 400 },
+];
 
-  // Previsão: média dos últimos 3 meses de gastos variáveis
-  const forecast = useMemo(() => {
-    const months = [];
-    for (let i = 1; i <= 3; i++) {
-      const d = new Date(curMonth + "-01");
-      d.setMonth(d.getMonth() - i);
-      months.push(d.toISOString().slice(0, 7));
-    }
-    const totals = months.map(m =>
-      data.transactions.filter(t => monthKey(t.date) === m && t.type === "expense")
-        .reduce((s, t) => s + t.amount, 0)
-    ).filter(v => v > 0);
-    const avgVar = totals.length ? totals.reduce((a, b) => a + b, 0) / totals.length : totalVariable;
-    return totalFixed + avgVar;
-  }, [data.transactions, curMonth, totalFixed, totalVariable]);
+const SEED_GOALS = [
+  { id: "g1", name: "Viagem para o Nordeste", target: 10000, saved: 3200, deadline: "2026-12-01" },
+];
 
-  // Histórico dos últimos 6 meses
-  const history = useMemo(() => {
-    const result = [];
-    for (let i = 5; i >= 0; i--) {
-      const d = new Date(currentMonthKey() + "-01");
-      d.setMonth(d.getMonth() - i);
-      const mk = d.toISOString().slice(0, 7);
-      const txs = data.transactions.filter(t => monthKey(t.date) === mk);
-      const varExp = txs.filter(t => t.type === "expense").reduce((s, t) => s + t.amount, 0);
-      const inc = txs.filter(t => t.type === "income").reduce((s, t) => s + t.amount, 0) + data.income;
-      result.push({ month: mk, label: MONTHS[d.getMonth()], expenses: totalFixed + varExp, income: inc });
-    }
-    return result;
-  }, [data.transactions, data.income, totalFixed]);
+const SEED_RULES = [
+  { id: "rule-salario", type: "receita", category: "outros", desc: "Salário", amount: 6800, dayOfMonth: 5, lastGenerated: "2026-07", active: true },
+  { id: "rule-aluguel", type: "despesa", category: "moradia", desc: "Aluguel", amount: 1800, dayOfMonth: 5, lastGenerated: "2026-07", active: true },
+];
 
-  function updateData(fn) {
-    setData(prev => { const next = fn(prev); saveData(next); return next; });
-  }
+const SEED_SETTINGS = {
+  dark: false,
+  onboardingSeen: false,
+  profile: { name: "Maria Fernandes", email: "maria.fernandes@email.com" },
+  notifications: { budgetAlerts: true, insightAlerts: false },
+};
 
-  function addTransaction() {
-    const { desc, amount, category, date, type } = form;
-    if (!desc || !amount || !category || !date) return;
-    updateData(d => ({
-      ...d,
-      transactions: [...d.transactions, {
-        id: Date.now().toString(),
-        desc, amount: parseFloat(amount), category,
-        date, type: type || "expense"
-      }]
-    }));
-    setModal(null); setForm({});
-  }
+/* ============================================================================
+   CAMADA 5 — HOOK DE ESTADO (repositório da UI)
+   Ponto único que a interface usa para ler e mudar dados. Quando existir
+   login/sync na nuvem, só este hook muda (ex.: trocar loadCollection por
+   uma chamada de API) — telas e componentes continuam iguais.
+   ========================================================================== */
 
-  function addFixed() {
-    const { desc, amount, category, day } = form;
-    if (!desc || !amount || !category) return;
-    updateData(d => ({
-      ...d,
-      fixedExpenses: [...d.fixedExpenses, {
-        id: Date.now().toString(),
-        desc, amount: parseFloat(amount), category,
-        day: parseInt(day) || 1, active: true,
-        createdAt: today()
-      }]
-    }));
-    setModal(null); setForm({});
-  }
+function useFinanceStore() {
+  const [ready, setReady] = useState(false);
+  const [settings, setSettings] = useState(SEED_SETTINGS);
+  const [txs, setTxs] = useState([]);
+  const [budgets, setBudgets] = useState([]);
+  const [goals, setGoals] = useState([]);
+  const [rules, setRules] = useState([]);
 
-  function toggleFixed(id) {
-    updateData(d => ({
-      ...d,
-      fixedExpenses: d.fixedExpenses.map(f => f.id === id ? { ...f, active: !f.active } : f)
-    }));
-  }
+  useEffect(() => {
+    (async () => {
+      const [s, t, b, g, r] = await Promise.all([
+        loadCollection(STORE_KEYS.settings, SEED_SETTINGS),
+        loadCollection(STORE_KEYS.transactions, SEED_TX),
+        loadCollection(STORE_KEYS.budgets, SEED_BUDGETS),
+        loadCollection(STORE_KEYS.goals, SEED_GOALS),
+        loadCollection(STORE_KEYS.rules, SEED_RULES),
+      ]);
+      // Mescla com os defaults: protege contra settings salvos antes de
+      // "profile"/"notifications" existirem (ex.: sessão anterior no navegador).
+      const mergedSettings = {
+        ...SEED_SETTINGS,
+        ...s,
+        profile: { ...SEED_SETTINGS.profile, ...(s?.profile || {}) },
+        notifications: { ...SEED_SETTINGS.notifications, ...(s?.notifications || {}) },
+      };
+      const { newTxs, updatedRules } = generateRecurringOccurrences(r, new Date());
+      const mergedTxs = newTxs.length ? [...newTxs, ...t] : t;
+      setSettings(mergedSettings); setTxs(mergedTxs); setBudgets(b); setGoals(g); setRules(updatedRules);
+      if (newTxs.length) { saveCollection(STORE_KEYS.transactions, mergedTxs); saveCollection(STORE_KEYS.rules, updatedRules); }
+      setReady(true);
+      if (!window.__financeTestsRan) { window.__financeTestsRan = true; runSelfTests(); }
+    })();
+  }, []);
 
-  function deleteFixed(id) {
-    updateData(d => ({ ...d, fixedExpenses: d.fixedExpenses.filter(f => f.id !== id) }));
-  }
+  const patchSettings = (patch) => setSettings((s) => { const next = { ...s, ...patch }; saveCollection(STORE_KEYS.settings, next); return next; });
 
-  function deleteTx(id) {
-    updateData(d => ({ ...d, transactions: d.transactions.filter(t => t.id !== id) }));
-  }
+  const addTransactions = (list) => setTxs((prev) => { const next = [...list, ...prev]; saveCollection(STORE_KEYS.transactions, next); return next; });
+  const deleteTransaction = (id) => setTxs((prev) => { const next = prev.filter((t) => t.id !== id); saveCollection(STORE_KEYS.transactions, next); return next; });
+  const duplicateTransaction = (tx) => addTransactions([{ ...tx, id: Date.now(), date: todayISO(), installmentGroupId: undefined, installmentIndex: undefined, installmentTotal: undefined, recurringId: undefined }]);
 
-  function setIncome() {
-    updateData(d => ({ ...d, income: parseFloat(form.income) || 0 }));
-    setModal(null); setForm({});
-  }
+  const addRule = (rule) => setRules((prev) => { const next = [...prev, rule]; saveCollection(STORE_KEYS.rules, next); return next; });
 
-  function exportData() {
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a"); a.href = url;
-    a.download = `financas_backup_${today()}.json`; a.click();
-  }
+  const saveBudget = (budget) => setBudgets((prev) => {
+    const exists = prev.some((b) => b.id === budget.id);
+    const next = exists ? prev.map((b) => (b.id === budget.id ? budget : b)) : [...prev, budget];
+    saveCollection(STORE_KEYS.budgets, next);
+    return next;
+  });
+  const deleteBudget = (id) => setBudgets((prev) => { const next = prev.filter((b) => b.id !== id); saveCollection(STORE_KEYS.budgets, next); return next; });
 
-  function importData(e) {
-    const file = e.target.files[0]; if (!file) return;
-    const reader = new FileReader();
-    reader.onload = ev => {
-      try {
-        const imported = JSON.parse(ev.target.result);
-        updateData(() => ({ ...defaultData, ...imported }));
-        alert("Dados importados com sucesso!");
-      } catch { alert("Arquivo inválido."); }
-    };
-    reader.readAsText(file);
-  }
+  const saveGoal = (goal) => setGoals((prev) => {
+    const exists = prev.some((g) => g.id === goal.id);
+    const next = exists ? prev.map((g) => (g.id === goal.id ? goal : g)) : [...prev, goal];
+    saveCollection(STORE_KEYS.goals, next);
+    return next;
+  });
+  const deleteGoal = (id) => setGoals((prev) => { const next = prev.filter((g) => g.id !== id); saveCollection(STORE_KEYS.goals, next); return next; });
+  const contributeGoal = (id, amount) => setGoals((prev) => {
+    const next = prev.map((g) => (g.id === id ? { ...g, saved: Math.max(0, g.saved + amount) } : g));
+    saveCollection(STORE_KEYS.goals, next);
+    return next;
+  });
 
-  const maxBar = Math.max(...history.map(h => Math.max(h.expenses, h.income)), 1);
+  return {
+    ready, settings, patchSettings, txs, budgets, goals, rules,
+    addTransactions, deleteTransaction, duplicateTransaction, addRule,
+    saveBudget, deleteBudget, saveGoal, deleteGoal, contributeGoal,
+  };
+}
 
+/* ============================================================================
+   CAMADA 6 — COMPONENTES DE UI REUTILIZÁVEIS
+   ========================================================================== */
+
+function Card({ children, style, className = "", pad = "p-5", ...rest }) {
   return (
-    <div style={{ 
-      fontFamily: "'Inter', system-ui, sans-serif", 
-      background: "#0f172a", 
-      minHeight: "100vh", 
-      height: "100%",
-      width: "100%",
-      maxWidth: "100vw",
-      color: "#f1f5f9", 
-      margin: 0,
-      padding: 0,
-      display: "flex",
-      flexDirection: "column",
-      overflow: "hidden"
-    }}>
+    <div
+      className={`overflow-hidden rounded-2xl border ${pad} transition-shadow duration-200 hover:shadow-md ${className}`}
+      style={{ background: "var(--surface)", borderColor: "var(--border)", boxShadow: "0 1px 2px rgba(15,23,42,0.04)", ...style }}
+      {...rest}
+    >
+      {children}
+    </div>
+  );
+}
 
-      {/* Header */}
-      <div style={{ background: "linear-gradient(135deg, #1e293b 0%, #0f172a 100%)", padding: "20px 20px 16px", borderBottom: "1px solid #1e293b" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <div>
-            <div style={{ fontSize: 11, color: "#64748b", letterSpacing: 2, textTransform: "uppercase", marginBottom: 2 }}>Finanças Pessoais</div>
-            <div style={{ fontSize: 22, fontWeight: 800, color: "#f1f5f9" }}>Meu Controle</div>
-          </div>
-          <div style={{ display: "flex", gap: 8 }}>
-            <button onClick={() => { setForm({ income: data.income }); setModal("income"); }}
-              style={{ background: "#1e293b", border: "1px solid #334155", borderRadius: 10, padding: "6px 12px", color: "#94a3b8", fontSize: 12, cursor: "pointer" }}>
-              Renda
-            </button>
-            <button onClick={() => setModal("export")}
-              style={{ background: "#1e293b", border: "1px solid #334155", borderRadius: 10, padding: "6px 12px", color: "#94a3b8", fontSize: 12, cursor: "pointer" }}>
-              ⚙️
-            </button>
-          </div>
-        </div>
+function Skeleton({ className = "" }) {
+  return <div className={`animate-pulse rounded-xl ${className}`} style={{ background: "var(--border)" }} />;
+}
 
-        {/* Month selector */}
-        <div style={{ display: "flex", gap: 6, marginTop: 14, overflowX: "auto", paddingBottom: 4 }}>
-          {history.map(h => (
-            <button key={h.month} onClick={() => setSelectedMonth(h.month)}
-              style={{ flexShrink: 0, padding: "4px 12px", borderRadius: 20, border: "none", cursor: "pointer", fontSize: 12, fontWeight: 600,
-                background: h.month === curMonth ? "#6366f1" : "#1e293b",
-                color: h.month === curMonth ? "#fff" : "#64748b" }}>
-              {h.label}
-            </button>
-          ))}
-        </div>
-      </div>
-      {/* Main Content - Scrollable */}
-      <div style={{ 
-        flex: 1, 
-        overflowY: "auto",
-        overflowX: "hidden",
-        width: "100%",
-        WebkitOverflowScrolling: "touch",
-        scrollBehavior: "smooth",
-        paddingBottom: "80px"
-      }}>
+function IconBadge({ Icon, tone = "primary", size = 40 }) {
+  const colorVar = `var(--${tone})`;
+  return (
+    <div className="flex shrink-0 items-center justify-center overflow-hidden rounded-xl" style={{ width: size, height: size, color: colorVar, background: `color-mix(in srgb, ${colorVar} 14%, transparent)` }}>
+      <Icon size={Math.round(size * 0.5)} strokeWidth={2} style={{ display: "block" }} />
+    </div>
+  );
+}
 
-      {/* Cards */}
-      {tab === "dashboard" && (
-        <div style={{ padding: "16px 16px 0" }}>
-          {/* Balance Card Component */}
-          <BalanceCard balance={balance} totalIncome={totalIncome} totalExpenses={totalExpenses} fmt={fmt} />
+/** Marca Atlas — pico ascendente em duas cores com recorte triangular, conforme brandbook enviado. */
+function AtlasMark({ size = 36, radius = 10 }) {
+  return (
+    <div
+      className="flex shrink-0 items-center justify-center overflow-hidden"
+      style={{ width: size, height: size, borderRadius: radius, background: "#0F172A" }}
+      aria-hidden="true"
+    >
+      <svg width={size * 0.62} height={size * 0.62} viewBox="0 0 32 32" fill="none" style={{ display: "block" }}>
+        <path d="M6 26 L16 7" stroke="#2563EB" strokeWidth="4.4" strokeLinecap="round" />
+        <path d="M15.2 13 L25 26" stroke="#14B8A6" strokeWidth="4.4" strokeLinecap="round" />
+        <path d="M10.5 26 L10.5 18.5 L16.5 22.7 Z" fill="#0F172A" stroke="#F8FAFC" strokeWidth="1.6" strokeLinejoin="round" />
+      </svg>
+    </div>
+  );
+}
 
-          {/* Histórico de Crédito/Débito */}
-          <CreditDebitHistory history={history} fmt={fmt} MONTHS={MONTHS} />
+function Tag({ tone = "text2", children }) {
+  const colorVar = `var(--${tone})`;
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[10.5px] font-semibold leading-none" style={{ color: colorVar, background: `color-mix(in srgb, ${colorVar} 14%, transparent)` }}>
+      {children}
+    </span>
+  );
+}
 
-          {/* Previsão */}
-          <div style={{ background: "#1e293b", borderRadius: 16, padding: 16, marginBottom: 12, border: "1px solid #334155" }}>
-            <div style={{ fontSize: 12, color: "#64748b", marginBottom: 8 }}>📊 Previsão de Gastos (próximos meses)</div>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <div>
-                <div style={{ fontSize: 22, fontWeight: 800, color: "#f59e0b" }}>{fmt(forecast)}</div>
-                <div style={{ fontSize: 11, color: "#64748b", marginTop: 2 }}>Baseado na média dos últimos 3 meses</div>
-              </div>
-              <div style={{ textAlign: "right" }}>
-                <div style={{ fontSize: 12, color: forecast > totalIncome ? "#ef4444" : "#10b981", fontWeight: 700 }}>
-                  {forecast > totalIncome ? "⚠️ Déficit projetado" : "✅ Dentro do orçamento"}
-                </div>
-                <div style={{ fontSize: 11, color: "#64748b" }}>Margem: {fmt(totalIncome - forecast)}</div>
-              </div>
-            </div>
-          </div>
+function ProgressBar({ pct, tone }) {
+  const clamped = Math.min(pct, 1);
+  const finalTone = tone || (pct >= 1 ? "danger" : pct >= 0.8 ? "warning" : "success");
+  return (
+    <div className="h-2 w-full overflow-hidden rounded-full" style={{ background: "var(--bg)" }}>
+      <div
+        className="h-full rounded-full transition-all duration-500 ease-out"
+        style={{ width: `${clamped * 100}%`, background: `var(--${finalTone})` }}
+      />
+    </div>
+  );
+}
 
-          {/* Fixed vs Variable */}
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 12 }}>
-            <div style={{ background: "#1e293b", borderRadius: 14, padding: 14, border: "1px solid #334155" }}>
-              <div style={{ fontSize: 11, color: "#64748b" }}>🔒 Fixos</div>
-              <div style={{ fontSize: 18, fontWeight: 800, color: "#6366f1", marginTop: 4 }}>{fmt(totalFixed)}</div>
-              <div style={{ fontSize: 11, color: "#64748b" }}>{activeFixed.length} itens</div>
-            </div>
-            <div style={{ background: "#1e293b", borderRadius: 14, padding: 14, border: "1px solid #334155" }}>
-              <div style={{ fontSize: 11, color: "#64748b" }}>💳 Variáveis</div>
-              <div style={{ fontSize: 18, fontWeight: 800, color: "#f59e0b", marginTop: 4 }}>{fmt(totalVariable)}</div>
-              <div style={{ fontSize: 11, color: "#64748b" }}>{monthTxs.filter(t=>t.type==="expense").length} lançamentos</div>
-            </div>
-          </div>
-
-          {/* Chart */}
-          <div style={{ background: "#1e293b", borderRadius: 16, padding: 16, marginBottom: 12, border: "1px solid #334155" }}>
-            <div style={{ fontSize: 12, color: "#64748b", marginBottom: 12 }}>📈 Evolução dos últimos 6 meses</div>
-            <div style={{ display: "flex", alignItems: "flex-end", gap: 6, height: 80 }}>
-              {history.map(h => (
-                <div key={h.month} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 2 }}>
-                  <div style={{ width: "100%", display: "flex", flexDirection: "column", justifyContent: "flex-end", height: 64, gap: 2 }}>
-                    <div style={{ height: `${(h.income / maxBar) * 64}px`, background: "#059669", borderRadius: "4px 4px 0 0", minHeight: h.income > 0 ? 3 : 0, opacity: 0.7 }} />
-                    <div style={{ height: `${(h.expenses / maxBar) * 64}px`, background: h.month === curMonth ? "#6366f1" : "#334155", borderRadius: "4px 4px 0 0", minHeight: h.expenses > 0 ? 3 : 0 }} />
-                  </div>
-                  <div style={{ fontSize: 9, color: "#64748b" }}>{h.label}</div>
-                </div>
-              ))}
-            </div>
-            <div style={{ display: "flex", gap: 12, marginTop: 8 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 4 }}><div style={{ width: 10, height: 10, borderRadius: 2, background: "#059669", opacity: 0.7 }}/><span style={{ fontSize: 10, color: "#64748b" }}>Receita</span></div>
-              <div style={{ display: "flex", alignItems: "center", gap: 4 }}><div style={{ width: 10, height: 10, borderRadius: 2, background: "#6366f1" }}/><span style={{ fontSize: 10, color: "#64748b" }}>Gastos</span></div>
-            </div>
-          </div>
-
-          {/* Categories */}
-          <div style={{ background: "#1e293b", borderRadius: 16, padding: 16, border: "1px solid #334155", marginBottom: 12 }}>
-            <div style={{ fontSize: 12, color: "#64748b", marginBottom: 10 }}>Gastos por categoria</div>
-            {CATEGORIES.filter(c => byCat[c.id] > 0).map(c => {
-              const val = byCat[c.id] || 0;
-              const pct = totalExpenses > 0 ? (val / totalExpenses) * 100 : 0;
-              return (
-                <div key={c.id} style={{ marginBottom: 10 }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
-                    <span style={{ fontSize: 12 }}>{c.icon} {c.label}</span>
-                    <span style={{ fontSize: 12, fontWeight: 700, color: c.color }}>{fmt(val)}</span>
-                  </div>
-                  <div style={{ height: 5, background: "#334155", borderRadius: 4 }}>
-                    <div style={{ height: "100%", width: `${pct}%`, background: c.color, borderRadius: 4, transition: "width 0.5s" }} />
-                  </div>
-                </div>
-              );
-            })}
-            {Object.keys(byCat).length === 0 && <div style={{ fontSize: 12, color: "#64748b", textAlign: "center", padding: 8 }}>Nenhum gasto neste mês</div>}
-          </div>
-        </div>
-      )}
-
-      {/* Fixed Expenses */}
-      {tab === "fixed" && (
-        <div style={{ padding: "16px 16px 0" }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
-            <div style={{ fontSize: 16, fontWeight: 700 }}>🔒 Gastos Fixos</div>
-            <div style={{ fontSize: 14, fontWeight: 800, color: "#6366f1" }}>{fmt(totalFixed)}/mês</div>
-          </div>
-          {data.fixedExpenses.map(f => {
-            const cat = CATEGORIES.find(c => c.id === f.category) || CATEGORIES[7];
-            return (
-              <div key={f.id} style={{ background: "#1e293b", borderRadius: 14, padding: 14, marginBottom: 10, border: `1px solid ${f.active !== false ? "#334155" : "#1e293b"}`, opacity: f.active !== false ? 1 : 0.5 }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
-                  <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
-                    <div style={{ width: 36, height: 36, background: cat.color + "22", borderRadius: 10, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 18 }}>{cat.icon}</div>
-                    <div>
-                      <div style={{ fontSize: 13, fontWeight: 600 }}>{f.desc}</div>
-                      <div style={{ fontSize: 11, color: "#64748b" }}>Vence dia {f.day} • {cat.label}</div>
-                    </div>
-                  </div>
-                  <div style={{ textAlign: "right" }}>
-                    <div style={{ fontSize: 15, fontWeight: 800, color: cat.color }}>{fmt(f.amount)}</div>
-                    <div style={{ display: "flex", gap: 6, marginTop: 4, justifyContent: "flex-end" }}>
-                      <button onClick={() => toggleFixed(f.id)} style={{ fontSize: 10, padding: "2px 8px", borderRadius: 6, border: "none", cursor: "pointer", background: f.active !== false ? "#064e3b" : "#334155", color: f.active !== false ? "#10b981" : "#64748b" }}>
-                        {f.active !== false ? "Ativo" : "Pausado"}
-                      </button>
-                      <button onClick={() => deleteFixed(f.id)} style={{ fontSize: 10, padding: "2px 8px", borderRadius: 6, border: "none", cursor: "pointer", background: "#450a0a", color: "#ef4444" }}>
-                        Excluir
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-          {data.fixedExpenses.length === 0 && (
-            <div style={{ textAlign: "center", color: "#64748b", padding: 32 }}>
-              <div style={{ fontSize: 32, marginBottom: 8 }}>🔒</div>
-              <div>Nenhum gasto fixo cadastrado ainda</div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Transactions */}
-      {tab === "transactions" && (
-        <div style={{ padding: "16px 16px 0" }}>
-          <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 14 }}>💳 Lançamentos — {MONTHS[parseInt(curMonth.slice(5,7))-1]}</div>
-          {monthTxs.length === 0 && (
-            <div style={{ textAlign: "center", color: "#64748b", padding: 32 }}>
-              <div style={{ fontSize: 32, marginBottom: 8 }}>📋</div>
-              <div>Nenhum lançamento neste mês</div>
-            </div>
-          )}
-          {[...monthTxs].reverse().map(t => {
-            const cat = CATEGORIES.find(c => c.id === t.category) || CATEGORIES[7];
-            return (
-              <div key={t.id} style={{ background: "#1e293b", borderRadius: 14, padding: 13, marginBottom: 8, border: "1px solid #334155", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
-                  <div style={{ width: 34, height: 34, background: cat.color + "22", borderRadius: 10, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 16 }}>{t.type === "income" ? "💰" : cat.icon}</div>
-                  <div>
-                    <div style={{ fontSize: 13, fontWeight: 600 }}>{t.desc}</div>
-                    <div style={{ fontSize: 11, color: "#64748b" }}>{t.date} • {cat.label}</div>
-                  </div>
-                </div>
-                <div style={{ textAlign: "right" }}>
-                  <div style={{ fontSize: 14, fontWeight: 800, color: t.type === "income" ? "#10b981" : "#f1f5f9" }}>
-                    {t.type === "income" ? "+" : "-"}{fmt(t.amount)}
-                  </div>
-                  <button onClick={() => deleteTx(t.id)} style={{ fontSize: 10, padding: "2px 8px", borderRadius: 6, border: "none", cursor: "pointer", background: "#450a0a", color: "#ef4444", marginTop: 4 }}>
-                    Excluir
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Bottom Nav */}
-      <div style={{ 
-        position: "fixed", 
-        bottom: 0, 
-        left: 0,
-        right: 0,
-        width: "100%",
-        maxWidth: "100vw",
-        background: "#1e293b", 
-        borderTop: "1px solid #334155", 
-        display: "flex", 
-        padding: "8px 0 max(12px, env(safe-area-inset-bottom))",
-        zIndex: 50
-      }}>
-        {[
-          { id: "dashboard", icon: "📊", label: "Resumo" },
-          { id: "fixed", icon: "🔒", label: "Fixos" },
-          { id: "transactions", icon: "📋", label: "Lançamentos" },
-        ].map(t => (
-          <button key={t.id} onClick={() => setTab(t.id)}
-            style={{ flex: 1, background: "none", border: "none", cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center", gap: 2, opacity: tab === t.id ? 1 : 0.4 }}>
-            <div style={{ fontSize: 20 }}>{t.icon}</div>
-            <div style={{ fontSize: 10, color: tab === t.id ? "#6366f1" : "#64748b", fontWeight: tab === t.id ? 700 : 400 }}>{t.label}</div>
-          </button>
-        ))}
-        <button onClick={() => { setForm({ date: today(), type: "expense" }); setModal(tab === "fixed" ? "addFixed" : "addTx"); }}
-          style={{ flex: 1, background: "none", border: "none", cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center", gap: 2 }}>
-          <div style={{ width: 36, height: 36, background: "#6366f1", borderRadius: 12, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 22, color: "#fff", marginTop: -8, boxShadow: "0 4px 16px #6366f166" }}>+</div>
-          <div style={{ fontSize: 10, color: "#64748b" }}>Novo</div>
+function SectionHeader({ title, action, onAction }) {
+  return (
+    <div className="mb-3 flex items-center justify-between">
+      <h2 className="text-[15px] font-semibold" style={{ color: "var(--text)" }}>{title}</h2>
+      {action && (
+        <button onClick={onAction} className="flex items-center gap-0.5 rounded-lg px-2 py-1 text-[13px] font-medium transition-colors duration-150 hover:bg-[var(--bg)]" style={{ color: "var(--primary)" }}>
+          {action} <ChevronRight size={14} />
         </button>
-      </div>
-
-      {/* Modals */}
-      {modal && (
-        <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.7)", display: "flex", alignItems: "flex-end", zIndex: 100 }} onClick={() => setModal(null)}>
-          <div style={{ background: "#1e293b", borderRadius: "20px 20px 0 0", padding: 24, width: "100%", maxWidth: 480, margin: "0 auto" }} onClick={e => e.stopPropagation()}>
-
-            {/* Add Transaction */}
-            {modal === "addTx" && (
-              <>
-                <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 16 }}>Novo Lançamento</div>
-                <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
-                  {["expense", "income"].map(tp => (
-                    <button key={tp} onClick={() => setForm(f => ({ ...f, type: tp }))}
-                      style={{ flex: 1, padding: 10, borderRadius: 10, border: "none", cursor: "pointer", fontWeight: 700, fontSize: 13,
-                        background: form.type === tp ? (tp === "expense" ? "#dc2626" : "#059669") : "#334155",
-                        color: form.type === tp ? "#fff" : "#94a3b8" }}>
-                      {tp === "expense" ? "Gasto" : "Receita"}
-                    </button>
-                  ))}
-                </div>
-                <input placeholder="Descrição" value={form.desc || ""} onChange={e => setForm(f => ({ ...f, desc: e.target.value }))}
-                  style={inputStyle} />
-                <input placeholder="Valor" type="number" value={form.amount || ""} onChange={e => setForm(f => ({ ...f, amount: e.target.value }))}
-                  style={inputStyle} />
-                <select value={form.category || ""} onChange={e => setForm(f => ({ ...f, category: e.target.value }))} style={inputStyle}>
-                  <option value="">Categoria</option>
-                  {CATEGORIES.map(c => <option key={c.id} value={c.id}>{c.icon} {c.label}</option>)}
-                </select>
-                <input type="date" value={form.date || today()} onChange={e => setForm(f => ({ ...f, date: e.target.value }))} style={inputStyle} />
-                <button onClick={addTransaction} style={btnStyle}>Adicionar</button>
-              </>
-            )}
-
-            {/* Add Fixed */}
-            {modal === "addFixed" && (
-              <>
-                <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 16 }}>Novo Gasto Fixo</div>
-                <input placeholder="Ex: Aluguel, Netflix..." value={form.desc || ""} onChange={e => setForm(f => ({ ...f, desc: e.target.value }))} style={inputStyle} />
-                <input placeholder="Valor mensal" type="number" value={form.amount || ""} onChange={e => setForm(f => ({ ...f, amount: e.target.value }))} style={inputStyle} />
-                <select value={form.category || ""} onChange={e => setForm(f => ({ ...f, category: e.target.value }))} style={inputStyle}>
-                  <option value="">Categoria</option>
-                  {CATEGORIES.map(c => <option key={c.id} value={c.id}>{c.icon} {c.label}</option>)}
-                </select>
-                <input placeholder="Dia do vencimento (1-31)" type="number" min="1" max="31" value={form.day || ""} onChange={e => setForm(f => ({ ...f, day: e.target.value }))} style={inputStyle} />
-                <button onClick={addFixed} style={btnStyle}>Adicionar Fixo</button>
-              </>
-            )}
-
-            {/* Set Income */}
-            {modal === "income" && (
-              <>
-                <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 16 }}>💰 Renda Mensal Base</div>
-                <div style={{ fontSize: 12, color: "#64748b", marginBottom: 12 }}>Defina sua renda fixa mensal. Receitas avulsas podem ser lançadas como transação.</div>
-                <input placeholder="Salário / Renda base" type="number" value={form.income || ""} onChange={e => setForm(f => ({ ...f, income: e.target.value }))} style={inputStyle} />
-                <button onClick={setIncome} style={btnStyle}>Salvar</button>
-              </>
-            )}
-
-            {/* Export / Import */}
-            {modal === "export" && (
-              <>
-                <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 4 }}>⚙️ Dados & Backup</div>
-                <div style={{ fontSize: 11, color: "#64748b", marginBottom: 16 }}>Versão {VERSION} • {data.transactions.length} transações</div>
-                <button onClick={exportData} style={{ ...btnStyle, background: "#1e40af", marginBottom: 10 }}>📤 Exportar Backup (JSON)</button>
-                <label style={{ ...btnStyle, background: "#334155", textAlign: "center", display: "block", cursor: "pointer" }}>
-                  📥 Importar Backup
-                  <input type="file" accept=".json" onChange={importData} style={{ display: "none" }} />
-                </label>
-                <div style={{ marginTop: 16, padding: 12, background: "#0f172a", borderRadius: 10 }}>
-                  <div style={{ fontSize: 11, color: "#64748b", marginBottom: 8 }}>💡 Como usar no iPhone:</div>
-                  <div style={{ fontSize: 11, color: "#94a3b8", lineHeight: 1.6 }}>
-                    1. Abra este app no Safari<br/>
-                    2. Toque em Compartilhar (□↑)<br/>
-                    3. "Adicionar à Tela de Início"<br/>
-                    4. Acesso rápido como app nativo!
-                  </div>
-                </div>
-              </>
-            )}
-          </div>
-        </div>
       )}
-      </div>
+    </div>
+  );
+}
 
-      {/* Bottom Nav */}
-      <div style={{ 
-        position: "fixed", 
-        bottom: 0, 
-        left: 0,
-        right: 0,
-        width: "100%",
-        maxWidth: "100vw",
-        background: "#1e293b", 
-        borderTop: "1px solid #334155", 
-        display: "flex", 
-        padding: "8px 0 max(12px, env(safe-area-inset-bottom))",
-        zIndex: 50
-      }}>
-        {[
-          { id: "dashboard", icon: "📊", label: "Resumo" },
-          { id: "fixed", icon: "🔒", label: "Fixos" },
-          { id: "transactions", icon: "📋", label: "Lançamentos" },
-        ].map(t => (
-          <button key={t.id} onClick={() => setTab(t.id)}
-            style={{ flex: 1, background: "none", border: "none", cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center", gap: 2, opacity: tab === t.id ? 1 : 0.4 }}>
-            <div style={{ fontSize: 20 }}>{t.icon}</div>
-            <div style={{ fontSize: 10, color: tab === t.id ? "#6366f1" : "#64748b", fontWeight: tab === t.id ? 700 : 400 }}>{t.label}</div>
-          </button>
-        ))}
-        <button onClick={() => { setForm({ date: today(), type: "expense" }); setModal(tab === "fixed" ? "addFixed" : "addTx"); }}
-          style={{ flex: 1, background: "none", border: "none", cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center", gap: 2 }}>
-          <div style={{ width: 36, height: 36, background: "#6366f1", borderRadius: 12, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 22, color: "#fff", marginTop: -8, boxShadow: "0 4px 16px #6366f166" }}>+</div>
-          <div style={{ fontSize: 10, color: "#64748b" }}>Novo</div>
+function EmptyState({ Icon, title, sub, action, onAction }) {
+  return (
+    <div className="flex flex-col items-center gap-3 py-10 text-center">
+      <div className="flex h-16 w-16 items-center justify-center rounded-2xl" style={{ background: "var(--bg)", color: "var(--text2)" }}>
+        <Icon size={26} />
+      </div>
+      <div>
+        <p className="text-[14px] font-medium" style={{ color: "var(--text)" }}>{title}</p>
+        {sub && <p className="mt-1 text-[13px]" style={{ color: "var(--text2)" }}>{sub}</p>}
+      </div>
+      {action && (
+        <button onClick={onAction} className="mt-1 rounded-xl px-4 py-2 text-[13px] font-semibold text-white transition-transform duration-150 active:scale-95" style={{ background: "var(--primary)" }}>
+          {action}
         </button>
+      )}
+    </div>
+  );
+}
+
+function TxRow({ tx, onDelete, onDuplicate }) {
+  const cat = catById(tx.category);
+  const Icon = cat.icon;
+  const isIncome = tx.type === "receita";
+  return (
+    <div className="group flex items-center gap-3 rounded-xl px-2 py-2.5 transition-colors duration-150 hover:bg-[var(--bg)]">
+      <IconBadge Icon={Icon} tone={isIncome ? "success" : cat.color} size={40} />
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-1.5">
+          <p className="truncate text-[15px] font-medium" style={{ color: "var(--text)" }}>{tx.desc}</p>
+          {tx.installmentTotal && <Tag tone="primary"><Layers size={10} />{tx.installmentIndex}/{tx.installmentTotal}</Tag>}
+          {tx.recurringId && <Tag tone="secondary"><Repeat size={10} />Recorrente</Tag>}
+        </div>
+        <p className="text-[13px]" style={{ color: "var(--text2)" }}>{cat.label} · {fmtDate(tx.date)}</p>
       </div>
+      <span className="text-[15px] font-semibold tabular-nums" style={{ color: isIncome ? "var(--success)" : "var(--text)" }}>
+        {isIncome ? "+" : "−"} {fmt(tx.amount)}
+      </span>
+      <div className="ml-1 flex items-center opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
+        {onDuplicate && (
+          <button onClick={() => onDuplicate(tx)} aria-label={`Duplicar ${tx.desc}`} className="rounded-lg p-1.5 hover:bg-[var(--primary)]/10">
+            <Copy size={14} style={{ color: "var(--text2)" }} />
+          </button>
+        )}
+        {onDelete && (
+          <button onClick={() => onDelete(tx.id)} aria-label={`Excluir ${tx.desc}`} className="rounded-lg p-1.5 hover:bg-[var(--danger)]/10">
+            <Trash2 size={14} style={{ color: "var(--danger)" }} />
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
 
-      {/* Modals */}
-      {modal && (
-        <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.7)", display: "flex", alignItems: "flex-end", zIndex: 100 }} onClick={() => setModal(null)}>
-          <div style={{ background: "#1e293b", borderRadius: "20px 20px 0 0", padding: 24, width: "100%", maxWidth: "100vw", margin: "0 auto" }} onClick={e => e.stopPropagation()}>
+const RANGES = [
+  { id: "today", label: "Hoje" }, { id: "week", label: "Esta semana" },
+  { id: "month", label: "Este mês" }, { id: "custom", label: "Personalizado" },
+];
 
-            {/* Add Transaction */}
-            {modal === "addTx" && (
-              <>
-                <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 16 }}>Novo Lançamento</div>
-                <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
-                  {["expense", "income"].map(tp => (
-                    <button key={tp} onClick={() => setForm(f => ({ ...f, type: tp }))}
-                      style={{ flex: 1, padding: 10, borderRadius: 10, border: "none", cursor: "pointer", fontWeight: 700, fontSize: 13,
-                        background: form.type === tp ? (tp === "expense" ? "#dc2626" : "#059669") : "#334155",
-                        color: form.type === tp ? "#fff" : "#94a3b8" }}>
-                      {tp === "expense" ? "Gasto" : "Receita"}
-                    </button>
-                  ))}
-                </div>
-                <input placeholder="Descrição" value={form.desc || ""} onChange={e => setForm(f => ({ ...f, desc: e.target.value }))}
-                  style={inputStyle} />
-                <input placeholder="Valor" type="number" value={form.amount || ""} onChange={e => setForm(f => ({ ...f, amount: e.target.value }))}
-                  style={inputStyle} />
-                <select value={form.category || ""} onChange={e => setForm(f => ({ ...f, category: e.target.value }))} style={inputStyle}>
-                  <option value="">Categoria</option>
-                  {CATEGORIES.map(c => <option key={c.id} value={c.id}>{c.icon} {c.label}</option>)}
-                </select>
-                <input type="date" value={form.date || today()} onChange={e => setForm(f => ({ ...f, date: e.target.value }))} style={inputStyle} />
-                <button onClick={addTransaction} style={btnStyle}>Adicionar</button>
-              </>
-            )}
-
-            {/* Add Fixed */}
-            {modal === "addFixed" && (
-              <>
-                <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 16 }}>Novo Gasto Fixo</div>
-                <input placeholder="Ex: Aluguel, Netflix..." value={form.desc || ""} onChange={e => setForm(f => ({ ...f, desc: e.target.value }))} style={inputStyle} />
-                <input placeholder="Valor mensal" type="number" value={form.amount || ""} onChange={e => setForm(f => ({ ...f, amount: e.target.value }))} style={inputStyle} />
-                <select value={form.category || ""} onChange={e => setForm(f => ({ ...f, category: e.target.value }))} style={inputStyle}>
-                  <option value="">Categoria</option>
-                  {CATEGORIES.map(c => <option key={c.id} value={c.id}>{c.icon} {c.label}</option>)}
-                </select>
-                <input placeholder="Dia do vencimento (1-31)" type="number" min="1" max="31" value={form.day || ""} onChange={e => setForm(f => ({ ...f, day: e.target.value }))} style={inputStyle} />
-                <button onClick={addFixed} style={btnStyle}>Adicionar Fixo</button>
-              </>
-            )}
-
-            {/* Set Income */}
-            {modal === "income" && (
-              <>
-                <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 16 }}>💰 Renda Mensal Base</div>
-                <div style={{ fontSize: 12, color: "#64748b", marginBottom: 12 }}>Defina sua renda fixa mensal. Receitas avulsas podem ser lançadas como transação.</div>
-                <input placeholder="Salário / Renda base" type="number" value={form.income || ""} onChange={e => setForm(f => ({ ...f, income: e.target.value }))} style={inputStyle} />
-                <button onClick={setIncome} style={btnStyle}>Salvar</button>
-              </>
-            )}
-
-            {/* Export / Import */}
-            {modal === "export" && (
-              <>
-                <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 4 }}>⚙️ Dados & Backup</div>
-                <div style={{ fontSize: 11, color: "#64748b", marginBottom: 16 }}>Versão {VERSION} • {data.transactions.length} transações</div>
-                <button onClick={exportData} style={{ ...btnStyle, background: "#1e40af", marginBottom: 10 }}>📤 Exportar Backup (JSON)</button>
-                <label style={{ ...btnStyle, background: "#334155", textAlign: "center", display: "block", cursor: "pointer" }}>
-                  📥 Importar Backup
-                  <input type="file" accept=".json" onChange={importData} style={{ display: "none" }} />
-                </label>
-                <div style={{ marginTop: 16, padding: 12, background: "#0f172a", borderRadius: 10 }}>
-                  <div style={{ fontSize: 11, color: "#64748b", marginBottom: 8 }}>💡 Como usar no iPhone:</div>
-                  <div style={{ fontSize: 11, color: "#94a3b8", lineHeight: 1.6 }}>
-                    1. Abra este app no Safari<br/>
-                    2. Toque em Compartilhar (□↑)<br/>
-                    3. "Adicionar à Tela de Início"<br/>
-                    4. Acesso rápido como app nativo!
-                  </div>
-                </div>
-              </>
-            )}
-          </div>
+function FilterChips({ range, setRange, customFrom, customTo, setCustomFrom, setCustomTo }) {
+  return (
+    <div>
+      <div className="flex flex-wrap gap-2">
+        {RANGES.map((r) => {
+          const active = range === r.id;
+          return (
+            <button
+              key={r.id} onClick={() => setRange(r.id)}
+              className="rounded-full border px-3 py-1.5 text-[12.5px] font-medium transition-colors duration-150"
+              style={{
+                borderColor: active ? "var(--primary)" : "var(--border)",
+                background: active ? "var(--primarySoft)" : "var(--surface)",
+                color: active ? "var(--primary)" : "var(--text2)",
+              }}
+            >
+              {r.label}
+            </button>
+          );
+        })}
+      </div>
+      {range === "custom" && (
+        <div className="mt-2.5 flex items-center gap-2">
+          <input type="date" value={customFrom || ""} onChange={(e) => setCustomFrom(e.target.value)}
+            className="rounded-lg border px-2.5 py-1.5 text-[12.5px] outline-none" style={{ borderColor: "var(--border)", background: "var(--surface)", color: "var(--text)" }} />
+          <span className="text-[12px]" style={{ color: "var(--text2)" }}>até</span>
+          <input type="date" value={customTo || ""} onChange={(e) => setCustomTo(e.target.value)}
+            className="rounded-lg border px-2.5 py-1.5 text-[12.5px] outline-none" style={{ borderColor: "var(--border)", background: "var(--surface)", color: "var(--text)" }} />
         </div>
       )}
     </div>
   );
 }
 
-const inputStyle = {
-  width: "100%", marginBottom: 10, padding: "12px 14px", borderRadius: 12,
-  background: "#0f172a", border: "1px solid #334155", color: "#f1f5f9",
-  fontSize: 14, boxSizing: "border-box", outline: "none"
-};
+/* ============================================================================
+   CAMADA 7 — TELAS
+   ========================================================================== */
 
-const btnStyle = {
-  width: "100%", padding: 14, borderRadius: 12, border: "none",
-  background: "#6366f1", color: "#fff", fontSize: 15, fontWeight: 700, cursor: "pointer", marginTop: 4
-};
+function DashboardSkeleton() {
+  return (
+    <div className="space-y-5">
+      <Skeleton className="h-40 w-full" />
+      <div className="grid grid-cols-3 gap-2"><Skeleton className="h-24" /><Skeleton className="h-24" /><Skeleton className="h-24" /></div>
+      <Skeleton className="h-24 w-full" />
+      <Skeleton className="h-64 w-full" />
+    </div>
+  );
+}
+
+function BalanceCard({ hidden, onToggle, saldo, delta }) {
+  return (
+    <Card pad="p-6" className="relative overflow-hidden border-0" style={{ background: "linear-gradient(135deg, var(--primary) 0%, #1D4ED8 100%)", boxShadow: "0 8px 24px -8px color-mix(in srgb, var(--primary) 55%, transparent)" }}>
+      <div className="pointer-events-none absolute -right-10 -top-16 h-52 w-52 rounded-full bg-white/10" />
+      <div className="pointer-events-none absolute -bottom-16 left-1/3 h-40 w-40 rounded-full bg-white/5" />
+      <div className="relative flex items-center justify-between">
+        <span className="text-[13px] font-medium text-white/80">Saldo atual</span>
+        <button onClick={onToggle} aria-label={hidden ? "Mostrar saldo" : "Ocultar saldo"} className="rounded-lg p-1.5 text-white/80 transition-colors duration-150 hover:bg-white/15 hover:text-white">
+          {hidden ? <EyeOff size={16} /> : <Eye size={16} />}
+        </button>
+      </div>
+      <p className="relative mt-2 text-[34px] font-bold tracking-tight text-white">{hidden ? "R$ • • • • • •" : fmt(saldo)}</p>
+      <div className="relative mt-5 flex items-center gap-4 text-[13px] text-white/90">
+        <TrendingUp size={14} /> {hidden ? "••••" : `${delta >= 0 ? "+" : "−"}${fmt(Math.abs(delta)).replace("R$", "")}`} este mês
+      </div>
+    </Card>
+  );
+}
+
+function StatCard({ label, value, Icon, tone }) {
+  return (
+    <Card pad="p-3.5">
+      <IconBadge Icon={Icon} tone={tone} size={30} />
+      <p className="mt-2.5 truncate text-[12px] font-medium leading-tight" style={{ color: "var(--text2)" }}>{label}</p>
+      <p className="mt-0.5 truncate text-[17px] font-semibold leading-tight tabular-nums" style={{ color: "var(--text)" }}>{value}</p>
+    </Card>
+  );
+}
+
+function InsightsCard({ insights }) {
+  if (!insights.length) return null;
+  return (
+    <Card>
+      <div className="mb-3 flex items-center gap-2">
+        <Sparkles size={16} style={{ color: "var(--primary)" }} />
+        <h2 className="text-[15px] font-semibold" style={{ color: "var(--text)" }}>Insights do mês</h2>
+      </div>
+      <div className="space-y-2.5">
+        {insights.map((ins) => (
+          <div key={ins.id} className="flex items-start gap-3 rounded-xl p-2.5" style={{ background: "var(--bg)" }}>
+            <IconBadge Icon={ins.Icon} tone={ins.tone} size={32} />
+            <p className="pt-1.5 text-[13.5px] leading-snug" style={{ color: "var(--text)" }}>{ins.text}</p>
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
+function BudgetsPreview({ progress, onSeeAll }) {
+  return (
+    <Card>
+      <SectionHeader title="Orçamentos" action="Gerenciar" onAction={onSeeAll} />
+      {progress.length === 0 ? (
+        <EmptyState Icon={Target} title="Nenhum orçamento definido" sub="Crie limites por categoria para acompanhar seus gastos." action="Criar orçamento" onAction={onSeeAll} />
+      ) : (
+        <div className="space-y-4">
+          {progress.slice(0, 3).map((b) => {
+            const cat = catById(b.category);
+            return (
+              <div key={b.id}>
+                <div className="mb-1.5 flex items-center justify-between text-[13px]">
+                  <span className="font-medium" style={{ color: "var(--text)" }}>{cat.label}</span>
+                  <span style={{ color: "var(--text2)" }}>{fmt(b.spent)} <span className="opacity-60">/ {fmt(b.limit)}</span></span>
+                </div>
+                <ProgressBar pct={b.pct} />
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function GoalsPreview({ goals, onSeeAll }) {
+  return (
+    <Card>
+      <SectionHeader title="Metas" action="Gerenciar" onAction={onSeeAll} />
+      {goals.length === 0 ? (
+        <EmptyState Icon={Compass} title="Nenhuma meta criada" sub="Defina um objetivo, como juntar dinheiro para uma viagem." action="Criar meta" onAction={onSeeAll} />
+      ) : (
+        <div className="space-y-4">
+          {goals.slice(0, 2).map((g) => {
+            const pct = g.target > 0 ? Math.min(g.saved / g.target, 1) : 0;
+            return (
+              <div key={g.id}>
+                <div className="mb-1.5 flex items-center justify-between text-[13px]">
+                  <span className="font-medium" style={{ color: "var(--text)" }}>{g.name}</span>
+                  <span style={{ color: "var(--text2)" }}>{Math.round(pct * 100)}%</span>
+                </div>
+                <ProgressBar pct={pct} tone="secondary" />
+                <p className="mt-1 text-[12px]" style={{ color: "var(--text2)" }}>{fmt(g.saved)} de {fmt(g.target)}</p>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function CategoryDonut({ data }) {
+  const total = data.reduce((s, d) => s + d.value, 0);
+  if (!data.length) return (
+    <Card><SectionHeader title="Gastos por categoria" /><EmptyState Icon={Inbox} title="Sem despesas neste período" /></Card>
+  );
+  return (
+    <Card>
+      <SectionHeader title="Gastos por categoria" />
+      <div className="flex flex-col items-center gap-4 sm:flex-row">
+        <div className="relative h-44 w-44 shrink-0">
+          <ResponsiveContainer width="100%" height="100%">
+            <PieChart>
+              <Pie data={data} dataKey="value" nameKey="label" innerRadius={54} outerRadius={78} paddingAngle={3} strokeWidth={0} isAnimationActive animationDuration={600}>
+                {data.map((d, i) => <Cell key={i} fill={`var(--${d.tone})`} />)}
+              </Pie>
+              <Tooltip formatter={(v) => fmt(v)} contentStyle={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 12, fontSize: 13, color: "var(--text)" }} />
+            </PieChart>
+          </ResponsiveContainer>
+          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+            <span className="text-[11px]" style={{ color: "var(--text2)" }}>Total</span>
+            <span className="text-[15px] font-semibold" style={{ color: "var(--text)" }}>{fmtShort(total)}</span>
+          </div>
+        </div>
+        <div className="w-full flex-1 space-y-2.5">
+          {data.map((d) => (
+            <div key={d.label} className="flex items-center gap-2.5 text-[13px]">
+              <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: `var(--${d.tone})` }} />
+              <span className="flex-1 truncate" style={{ color: "var(--text)" }}>{d.label}</span>
+              <span className="tabular-nums" style={{ color: "var(--text2)" }}>{fmt(d.value)}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </Card>
+  );
+}
+
+function EvolutionChart({ data }) {
+  return (
+    <Card>
+      <SectionHeader title="Evolução financeira" />
+      <div className="h-52 w-full">
+        <ResponsiveContainer width="100%" height="100%">
+          <LineChart data={data} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}>
+            <CartesianGrid vertical={false} stroke="var(--border)" />
+            <XAxis dataKey="m" tick={{ fontSize: 12, fill: "var(--text2)" }} axisLine={false} tickLine={false} />
+            <YAxis tick={{ fontSize: 12, fill: "var(--text2)" }} axisLine={false} tickLine={false} tickFormatter={fmtShort} width={44} />
+            <Tooltip formatter={(v) => fmt(v)} contentStyle={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 12, fontSize: 13, color: "var(--text)" }} />
+            <Line type="monotone" dataKey="receita" stroke="var(--success)" strokeWidth={2.5} dot={false} isAnimationActive animationDuration={700} name="Receita" />
+            <Line type="monotone" dataKey="despesa" stroke="var(--danger)" strokeWidth={2.5} dot={false} isAnimationActive animationDuration={700} name="Despesa" />
+          </LineChart>
+        </ResponsiveContainer>
+      </div>
+      <div className="mt-2 flex items-center gap-4 text-[12px]" style={{ color: "var(--text2)" }}>
+        <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full" style={{ background: "var(--success)" }} />Receita</span>
+        <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full" style={{ background: "var(--danger)" }} />Despesa</span>
+      </div>
+    </Card>
+  );
+}
+
+function UpcomingCard() {
+  const UPCOMING = [
+    { id: 1, name: "Cartão de crédito", amount: 1240.9, due: "20 jul" },
+    { id: 2, name: "Internet", amount: 99.9, due: "22 jul" },
+    { id: 3, name: "Academia", amount: 89.9, due: "25 jul" },
+  ];
+  return (
+    <Card>
+      <SectionHeader title="Próximos vencimentos" />
+      <div className="space-y-1">
+        {UPCOMING.map((u) => (
+          <div key={u.id} className="flex items-center gap-3 rounded-xl px-2 py-2.5 transition-colors duration-150 hover:bg-[var(--bg)]">
+            <IconBadge Icon={Calendar} tone="warning" size={38} />
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-[14px] font-medium" style={{ color: "var(--text)" }}>{u.name}</p>
+              <p className="text-[12px]" style={{ color: "var(--text2)" }}>Vence em {u.due}</p>
+            </div>
+            <span className="text-[14px] font-semibold tabular-nums" style={{ color: "var(--text)" }}>{fmt(u.amount)}</span>
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
+function DashboardScreen({ loading, txs, hidden, setHidden, categoryData, evolutionData, insights, budgetProgress, goals, onGoTo }) {
+  if (loading) return <DashboardSkeleton />;
+  const curKey = monthKey(new Date());
+  const curTxs = txs.filter((t) => monthKey(t.date) === curKey);
+  const receitaMes = sumAmount(curTxs.filter((t) => t.type === "receita"));
+  const despesaMes = sumAmount(curTxs.filter((t) => t.type === "despesa"));
+  const economia = receitaMes - despesaMes;
+
+  return (
+    <div className="animate-[fadeSlideIn_.25s_ease] space-y-5">
+      <BalanceCard hidden={hidden} onToggle={() => setHidden((h) => !h)} saldo={12480.5 + economia - 3050} delta={economia} />
+      <div className="grid grid-cols-3 gap-2">
+        <StatCard label="Receitas" value={fmtShort(receitaMes)} Icon={TrendingUp} tone="success" />
+        <StatCard label="Despesas" value={fmtShort(despesaMes)} Icon={TrendingDown} tone="danger" />
+        <StatCard label="Economia" value={fmtShort(economia)} Icon={PiggyBank} tone="secondary" />
+      </div>
+      <InsightsCard insights={insights} />
+      <div className="grid gap-5 sm:grid-cols-2">
+        <BudgetsPreview progress={budgetProgress} onSeeAll={() => onGoTo("relatorios", "orcamentos")} />
+        <GoalsPreview goals={goals} onSeeAll={() => onGoTo("relatorios", "metas")} />
+      </div>
+      <CategoryDonut data={categoryData} />
+      <EvolutionChart data={evolutionData} />
+      <UpcomingCard />
+      <Card pad="p-5">
+        <SectionHeader title="Últimas movimentações" action="Ver todas" onAction={() => onGoTo("despesas")} />
+        <div className="space-y-0.5">
+          {curTxs.slice(0, 5).map((tx) => <TxRow key={tx.id} tx={tx} />)}
+        </div>
+      </Card>
+    </div>
+  );
+}
+
+function ListScreen({ type, txs, loading, onDelete, onDuplicate, onOpenAdd }) {
+  const title = type === "receita" ? "Receitas" : "Despesas";
+  const tone = type === "receita" ? "success" : "danger";
+  const [range, setRange] = useState("month");
+  const [customFrom, setCustomFrom] = useState("");
+  const [customTo, setCustomTo] = useState("");
+  const [query, setQuery] = useState("");
+
+  const base = txs.filter((t) => t.type === type);
+  const searched = query ? base.filter((t) => normalize(t.desc).includes(normalize(query))) : base;
+  const filtered = searched.filter((t) => isInRange(t.date, range, customFrom, customTo));
+  const total = filtered.reduce((s, t) => s + t.amount, 0);
+
+  return (
+    <div className="animate-[fadeSlideIn_.25s_ease] space-y-5">
+      <Card pad="p-5" className="border-0" style={{ background: `color-mix(in srgb, var(--${tone}) 12%, var(--surface))` }}>
+        <p className="text-[13px] font-medium" style={{ color: "var(--text2)" }}>Total de {title.toLowerCase()} no período</p>
+        <p className="mt-1 text-[26px] font-bold tabular-nums" style={{ color: `var(--${tone})` }}>{fmt(total)}</p>
+      </Card>
+
+      <div className="relative">
+        <Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2" style={{ color: "var(--text2)" }} />
+        <input
+          value={query} onChange={(e) => setQuery(e.target.value)} placeholder={`Buscar em ${title.toLowerCase()}...`}
+          className="w-full rounded-xl border py-2.5 pl-9 pr-3 text-[14px] outline-none transition-colors duration-150 focus:border-[var(--primary)]"
+          style={{ borderColor: "var(--border)", background: "var(--surface)", color: "var(--text)" }}
+        />
+      </div>
+
+      <FilterChips range={range} setRange={setRange} customFrom={customFrom} customTo={customTo} setCustomFrom={setCustomFrom} setCustomTo={setCustomTo} />
+
+      <Card pad="p-5">
+        <SectionHeader title={`${filtered.length} lançamento${filtered.length === 1 ? "" : "s"}`} />
+        {loading ? (
+          <div className="space-y-3">{[...Array(5)].map((_, i) => <Skeleton key={i} className="h-14 w-full" />)}</div>
+        ) : filtered.length === 0 ? (
+          <EmptyState
+            Icon={type === "receita" ? ArrowUpCircle : ArrowDownCircle}
+            title={query ? "Nada encontrado" : `Nenhum${type === "receita" ? "a receita" : "a despesa"} neste período`}
+            sub={query ? "Tente outra busca ou período." : "Toque no botão “+” para adicionar."}
+            action={!query ? "Adicionar agora" : null}
+            onAction={() => onOpenAdd(type)}
+          />
+        ) : (
+          <div className="space-y-0.5">
+            {filtered.map((tx) => <TxRow key={tx.id} tx={tx} onDelete={onDelete} onDuplicate={onDuplicate} />)}
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}
+
+/* ---- Sub-telas de Relatórios: Visão geral / Orçamentos / Metas / Linha do tempo ---- */
+
+const REPORT_TABS = [
+  { id: "geral", label: "Visão geral" }, { id: "orcamentos", label: "Orçamentos" },
+  { id: "metas", label: "Metas" }, { id: "linha", label: "Linha do tempo" },
+];
+
+function BudgetModal({ open, onClose, onSave, existingCategories }) {
+  const [category, setCategory] = useState("");
+  const [limit, setLimit] = useState("");
+  useEffect(() => { if (open) { setCategory(CATEGORIES.find((c) => !existingCategories.includes(c.id))?.id || ""); setLimit(""); } }, [open]);
+  if (!open) return null;
+  const canSave = category && Number(limit.replace(",", ".")) > 0;
+  return (
+    <ModalShell onClose={onClose} title="Novo orçamento">
+      <label className="mb-1.5 block text-[12px] font-medium" style={{ color: "var(--text2)" }}>Categoria</label>
+      <div className="mb-4 grid grid-cols-3 gap-2">
+        {CATEGORIES.map((c) => {
+          const Icon = c.icon, active = category === c.id, taken = existingCategories.includes(c.id);
+          return (
+            <button key={c.id} disabled={taken} onClick={() => setCategory(c.id)}
+              className="flex min-w-0 flex-col items-center gap-1.5 overflow-hidden rounded-xl border px-1 py-2.5 transition-all duration-150 disabled:opacity-30"
+              style={{ borderColor: active ? `var(--${c.color})` : "var(--border)", background: active ? `color-mix(in srgb, var(--${c.color}) 12%, transparent)` : "var(--bg)" }}>
+              <Icon size={17} className="shrink-0" style={{ color: active ? `var(--${c.color})` : "var(--text2)" }} />
+              <span className="w-full truncate text-center text-[11px] font-medium leading-tight" style={{ color: active ? `var(--${c.color})` : "var(--text2)" }}>{c.label}</span>
+            </button>
+          );
+        })}
+      </div>
+      <label className="mb-1 block text-[12px] font-medium" style={{ color: "var(--text2)" }}>Limite mensal</label>
+      <div className="mb-5 flex items-center gap-2 rounded-xl border px-3.5 py-3" style={{ borderColor: "var(--border)", background: "var(--bg)" }}>
+        <span className="text-[15px] font-medium" style={{ color: "var(--text2)" }}>R$</span>
+        <input inputMode="decimal" placeholder="0,00" value={limit} onChange={(e) => setLimit(e.target.value.replace(/[^0-9,]/g, ""))}
+          className="w-full bg-transparent text-[18px] font-semibold outline-none" style={{ color: "var(--text)" }} />
+      </div>
+      <button disabled={!canSave} onClick={() => canSave && onSave({ id: `b-${Date.now()}`, category, limit: Number(limit.replace(",", ".")) })}
+        className="w-full rounded-xl py-3.5 text-[15px] font-semibold text-white transition-all duration-150 disabled:opacity-40" style={{ background: "var(--primary)" }}>
+        Salvar orçamento
+      </button>
+    </ModalShell>
+  );
+}
+
+function GoalModal({ open, onClose, onSave }) {
+  const [name, setName] = useState(""); const [target, setTarget] = useState(""); const [deadline, setDeadline] = useState("");
+  useEffect(() => { if (open) { setName(""); setTarget(""); setDeadline(""); } }, [open]);
+  if (!open) return null;
+  const canSave = name.trim() && Number(target.replace(",", ".")) > 0;
+  return (
+    <ModalShell onClose={onClose} title="Nova meta">
+      <label className="mb-1 block text-[12px] font-medium" style={{ color: "var(--text2)" }}>Nome da meta</label>
+      <input placeholder="Ex.: Viagem para o Nordeste" value={name} onChange={(e) => setName(e.target.value)}
+        className="mb-4 w-full rounded-xl border px-3.5 py-3 text-[14px] outline-none" style={{ borderColor: "var(--border)", background: "var(--bg)", color: "var(--text)" }} />
+      <label className="mb-1 block text-[12px] font-medium" style={{ color: "var(--text2)" }}>Valor alvo</label>
+      <div className="mb-4 flex items-center gap-2 rounded-xl border px-3.5 py-3" style={{ borderColor: "var(--border)", background: "var(--bg)" }}>
+        <span className="text-[15px] font-medium" style={{ color: "var(--text2)" }}>R$</span>
+        <input inputMode="decimal" placeholder="0,00" value={target} onChange={(e) => setTarget(e.target.value.replace(/[^0-9,]/g, ""))}
+          className="w-full bg-transparent text-[18px] font-semibold outline-none" style={{ color: "var(--text)" }} />
+      </div>
+      <label className="mb-1 block text-[12px] font-medium" style={{ color: "var(--text2)" }}>Prazo (opcional)</label>
+      <input type="date" value={deadline} onChange={(e) => setDeadline(e.target.value)}
+        className="mb-5 w-full rounded-xl border px-3.5 py-3 text-[14px] outline-none" style={{ borderColor: "var(--border)", background: "var(--bg)", color: "var(--text)" }} />
+      <button disabled={!canSave} onClick={() => canSave && onSave({ id: `g-${Date.now()}`, name: name.trim(), target: Number(target.replace(",", ".")), saved: 0, deadline: deadline || null })}
+        className="w-full rounded-xl py-3.5 text-[15px] font-semibold text-white transition-all duration-150 disabled:opacity-40" style={{ background: "var(--primary)" }}>
+        Criar meta
+      </button>
+    </ModalShell>
+  );
+}
+
+function ToggleRow({ label, sub, checked, onChange }) {
+  return (
+    <div className="flex items-center gap-3 py-2.5">
+      <div className="min-w-0 flex-1">
+        <p className="text-[13.5px] font-medium" style={{ color: "var(--text)" }}>{label}</p>
+        {sub && <p className="text-[12px]" style={{ color: "var(--text2)" }}>{sub}</p>}
+      </div>
+      <button
+        role="switch" aria-checked={checked} onClick={() => onChange(!checked)}
+        className="relative h-6 w-11 shrink-0 rounded-full transition-colors duration-200"
+        style={{ background: checked ? "var(--primary)" : "var(--border)" }}
+      >
+        <span className="absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all duration-200" style={{ left: checked ? 22 : 2 }} />
+      </button>
+    </div>
+  );
+}
+
+function ProfileModal({ open, onClose, profile, onSave }) {
+  const [name, setName] = useState(profile.name);
+  const [email, setEmail] = useState(profile.email);
+  useEffect(() => { if (open) { setName(profile.name); setEmail(profile.email); } }, [open, profile]);
+  if (!open) return null;
+  const canSave = name.trim().length > 0;
+  return (
+    <ModalShell onClose={onClose} title="Editar perfil">
+      <div className="mb-5 flex justify-center">
+        <div className="flex h-16 w-16 items-center justify-center rounded-full text-[20px] font-semibold text-white" style={{ background: "var(--primary)" }}>{initials(name)}</div>
+      </div>
+      <label className="mb-1 block text-[12px] font-medium" style={{ color: "var(--text2)" }}>Nome</label>
+      <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Seu nome"
+        className="mb-4 w-full rounded-xl border px-3.5 py-3 text-[14px] outline-none transition-colors duration-150 focus:border-[var(--primary)]" style={{ borderColor: "var(--border)", background: "var(--bg)", color: "var(--text)" }} />
+      <label className="mb-1 block text-[12px] font-medium" style={{ color: "var(--text2)" }}>E-mail</label>
+      <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="voce@email.com"
+        className="mb-5 w-full rounded-xl border px-3.5 py-3 text-[14px] outline-none transition-colors duration-150 focus:border-[var(--primary)]" style={{ borderColor: "var(--border)", background: "var(--bg)", color: "var(--text)" }} />
+      <button disabled={!canSave} onClick={() => canSave && onSave({ name: name.trim(), email: email.trim() })}
+        className="w-full rounded-xl py-3.5 text-[15px] font-semibold text-white transition-all duration-150 disabled:opacity-40" style={{ background: "var(--primary)" }}>
+        Salvar
+      </button>
+      <p className="mt-3 text-center text-[11.5px]" style={{ color: "var(--text2)" }}>Sem login neste app — esses dados ficam salvos só neste aparelho.</p>
+    </ModalShell>
+  );
+}
+
+function NotificationsModal({ open, onClose, notifications, onSave, onTest }) {
+  const [permission, setPermission] = useState("default");
+  const [budgetAlerts, setBudgetAlerts] = useState(notifications.budgetAlerts);
+  const [insightAlerts, setInsightAlerts] = useState(notifications.insightAlerts);
+
+  useEffect(() => {
+    if (open) {
+      setBudgetAlerts(notifications.budgetAlerts);
+      setInsightAlerts(notifications.insightAlerts);
+      setPermission(notificationsSupported() ? Notification.permission : "unsupported");
+    }
+  }, [open, notifications]);
+
+  if (!open) return null;
+
+  const handleEnable = async () => setPermission(await requestNotificationPermission());
+  const save = () => onSave({ budgetAlerts, insightAlerts });
+
+  return (
+    <ModalShell onClose={onClose} title="Notificações">
+      {permission === "unsupported" ? (
+        <p className="mb-4 text-[13px] leading-relaxed" style={{ color: "var(--text2)" }}>
+          Este navegador não tem suporte a notificações do sistema. Os alertas abaixo ainda aparecem como avisos dentro do app.
+        </p>
+      ) : permission !== "granted" ? (
+        <div className="mb-4 rounded-xl p-3.5" style={{ background: "var(--bg)" }}>
+          <p className="text-[13px] leading-relaxed" style={{ color: "var(--text)" }}>Ative as notificações do navegador para receber estes alertas mesmo com o app em segundo plano.</p>
+          <button onClick={handleEnable} disabled={permission === "denied"} className="mt-3 rounded-xl px-4 py-2 text-[13px] font-semibold text-white transition-transform duration-150 active:scale-95 disabled:opacity-50" style={{ background: "var(--primary)" }}>
+            {permission === "denied" ? "Bloqueado pelo navegador" : "Ativar notificações"}
+          </button>
+          {permission === "denied" && <p className="mt-2 text-[12px]" style={{ color: "var(--text2)" }}>Você bloqueou as notificações para este site. Para ativar, habilite manualmente nas configurações do navegador.</p>}
+        </div>
+      ) : (
+        <div className="mb-4 flex items-center gap-2 rounded-xl p-3" style={{ background: "var(--bg)" }}>
+          <IconBadge Icon={Check} tone="success" size={26} />
+          <span className="text-[13px] font-medium" style={{ color: "var(--text)" }}>Notificações ativadas neste navegador</span>
+        </div>
+      )}
+
+      <div className="divide-y" style={{ borderColor: "var(--border)" }}>
+        <ToggleRow label="Orçamento estourado" sub="Avisar quando uma categoria passar do limite definido" checked={budgetAlerts} onChange={setBudgetAlerts} />
+        <ToggleRow label="Insights do mês" sub="Avisar sobre mudanças relevantes nos seus gastos" checked={insightAlerts} onChange={setInsightAlerts} />
+      </div>
+
+      <button onClick={onTest} className="mt-5 w-full rounded-xl border py-3 text-[13.5px] font-semibold transition-colors duration-150 hover:bg-[var(--bg)]" style={{ borderColor: "var(--border)", color: "var(--text)" }}>
+        Enviar notificação de teste
+      </button>
+      <button onClick={save} className="mt-3 w-full rounded-xl py-3.5 text-[15px] font-semibold text-white transition-all duration-150" style={{ background: "var(--primary)" }}>
+        Salvar preferências
+      </button>
+    </ModalShell>
+  );
+}
+
+function ContributePopover({ goal, onContribute, onClose }) {
+  const [value, setValue] = useState("");
+  return (
+    <div className="mt-3 flex items-center gap-2 rounded-xl border p-2.5" style={{ borderColor: "var(--border)", background: "var(--bg)" }}>
+      <span className="pl-1 text-[13px] font-medium" style={{ color: "var(--text2)" }}>R$</span>
+      <input autoFocus inputMode="decimal" placeholder="0,00" value={value} onChange={(e) => setValue(e.target.value.replace(/[^0-9,]/g, ""))}
+        className="w-full bg-transparent text-[14px] font-semibold outline-none" style={{ color: "var(--text)" }} />
+      <button onClick={() => { const n = Number(value.replace(",", ".")); if (n > 0) onContribute(goal.id, n); onClose(); }}
+        className="rounded-lg px-3 py-1.5 text-[12.5px] font-semibold text-white" style={{ background: "var(--secondary)" }}>Adicionar</button>
+      <button onClick={onClose} aria-label="Cancelar" className="rounded-lg p-1.5"><X size={15} style={{ color: "var(--text2)" }} /></button>
+    </div>
+  );
+}
+
+function BudgetsScreen({ progress, onAdd, onDelete }) {
+  return (
+    <div className="space-y-3">
+      <button onClick={onAdd} className="flex w-full items-center justify-center gap-2 rounded-xl border border-dashed py-3 text-[13.5px] font-semibold transition-colors duration-150 hover:bg-[var(--bg)]" style={{ borderColor: "var(--border)", color: "var(--primary)" }}>
+        <PlusCircle size={16} /> Novo orçamento
+      </button>
+      {progress.length === 0 ? (
+        <Card><EmptyState Icon={Target} title="Nenhum orçamento ainda" sub="Defina limites mensais por categoria para manter o controle." /></Card>
+      ) : progress.map((b) => {
+        const cat = catById(b.category);
+        return (
+          <Card key={b.id} pad="p-4">
+            <div className="mb-2 flex items-center justify-between">
+              <div className="flex items-center gap-2.5"><IconBadge Icon={cat.icon} tone={cat.color} size={32} /><span className="text-[14px] font-medium" style={{ color: "var(--text)" }}>{cat.label}</span></div>
+              <div className="flex items-center gap-2">
+                {b.pct >= 1 && <Tag tone="danger"><AlertTriangle size={10} />Estourou</Tag>}
+                <button onClick={() => onDelete(b.id)} aria-label="Remover orçamento" className="rounded-lg p-1.5 hover:bg-[var(--danger)]/10"><Trash2 size={14} style={{ color: "var(--text2)" }} /></button>
+              </div>
+            </div>
+            <ProgressBar pct={b.pct} />
+            <div className="mt-1.5 flex justify-between text-[12.5px]" style={{ color: "var(--text2)" }}>
+              <span>{fmt(b.spent)} gastos</span><span>limite {fmt(b.limit)}</span>
+            </div>
+          </Card>
+        );
+      })}
+    </div>
+  );
+}
+
+function GoalsScreen({ goals, onAdd, onDelete, onContribute }) {
+  const [openId, setOpenId] = useState(null);
+  return (
+    <div className="space-y-3">
+      <button onClick={onAdd} className="flex w-full items-center justify-center gap-2 rounded-xl border border-dashed py-3 text-[13.5px] font-semibold transition-colors duration-150 hover:bg-[var(--bg)]" style={{ borderColor: "var(--border)", color: "var(--primary)" }}>
+        <PlusCircle size={16} /> Nova meta
+      </button>
+      {goals.length === 0 ? (
+        <Card><EmptyState Icon={Compass} title="Nenhuma meta ainda" sub="Que tal começar juntando dinheiro para algo especial?" /></Card>
+      ) : goals.map((g) => {
+        const pct = g.target > 0 ? Math.min(g.saved / g.target, 1) : 0;
+        return (
+          <Card key={g.id} pad="p-4">
+            <div className="mb-2 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <IconBadge Icon={Target} tone="secondary" size={32} />
+                <div>
+                  <p className="text-[14px] font-medium" style={{ color: "var(--text)" }}>{g.name}</p>
+                  {g.deadline && <p className="text-[12px]" style={{ color: "var(--text2)" }}>até {new Date(g.deadline + "T00:00:00").toLocaleDateString("pt-BR", { day: "2-digit", month: "short", year: "numeric" })}</p>}
+                </div>
+              </div>
+              <button onClick={() => onDelete(g.id)} aria-label="Remover meta" className="rounded-lg p-1.5 hover:bg-[var(--danger)]/10"><Trash2 size={14} style={{ color: "var(--text2)" }} /></button>
+            </div>
+            <ProgressBar pct={pct} tone="secondary" />
+            <div className="mt-1.5 flex items-center justify-between text-[12.5px]" style={{ color: "var(--text2)" }}>
+              <span>{fmt(g.saved)} de {fmt(g.target)}</span>
+              <button onClick={() => setOpenId(openId === g.id ? null : g.id)} className="font-semibold" style={{ color: "var(--primary)" }}>+ Adicionar valor</button>
+            </div>
+            {openId === g.id && <ContributePopover goal={g} onContribute={onContribute} onClose={() => setOpenId(null)} />}
+          </Card>
+        );
+      })}
+    </div>
+  );
+}
+
+function TimelineScreen({ txs }) {
+  const grouped = useMemo(() => {
+    const byDay = {};
+    [...txs].sort((a, b) => (a.date < b.date ? 1 : -1)).forEach((t) => { (byDay[t.date] ||= []).push(t); });
+    return Object.entries(byDay);
+  }, [txs]);
+
+  if (!grouped.length) return <Card><EmptyState Icon={CalendarRange} title="Sem lançamentos para exibir" /></Card>;
+
+  return (
+    <div className="relative pl-5">
+      <div className="absolute bottom-2 left-[7px] top-2 w-px" style={{ background: "var(--border)" }} />
+      <div className="space-y-6">
+        {grouped.map(([date, list]) => {
+          const net = list.reduce((s, t) => s + (t.type === "receita" ? t.amount : -t.amount), 0);
+          return (
+            <div key={date} className="relative">
+              <span className="absolute -left-5 top-1.5 h-3.5 w-3.5 rounded-full border-2" style={{ borderColor: "var(--primary)", background: "var(--bg)" }} />
+              <div className="mb-2 flex items-center justify-between">
+                <p className="text-[13px] font-semibold" style={{ color: "var(--text)" }}>{new Date(date + "T00:00:00").toLocaleDateString("pt-BR", { weekday: "long", day: "2-digit", month: "short" })}</p>
+                <span className="text-[12.5px] font-semibold tabular-nums" style={{ color: net >= 0 ? "var(--success)" : "var(--danger)" }}>{net >= 0 ? "+" : "−"} {fmt(Math.abs(net))}</span>
+              </div>
+              <Card pad="p-2">
+                <div className="space-y-0.5">
+                  {list.map((tx) => <TxRow key={tx.id} tx={tx} />)}
+                </div>
+              </Card>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function ReportsScreen({ subTab, setSubTab, categoryData, evolutionData, budgetProgress, goals, txs, loading, onAddBudget, onDeleteBudget, onAddGoal, onDeleteGoal, onContributeGoal, modals, setModals }) {
+  if (loading) return <DashboardSkeleton />;
+  return (
+    <div className="space-y-5">
+      <div
+        className="sticky top-[64px] z-20 -mx-5 flex gap-2 overflow-x-auto px-5 py-2 lg:-mx-8 lg:px-8"
+        style={{ background: "var(--bg)" }}
+      >
+        {REPORT_TABS.map((t) => {
+          const active = subTab === t.id;
+          return (
+            <button key={t.id} onClick={() => setSubTab(t.id)} className="shrink-0 whitespace-nowrap rounded-full border px-3.5 py-1.5 text-[13px] font-medium transition-colors duration-150"
+              style={{ borderColor: active ? "var(--primary)" : "var(--border)", background: active ? "var(--primarySoft)" : "var(--surface)", color: active ? "var(--primary)" : "var(--text2)" }}>
+              {t.label}
+            </button>
+          );
+        })}
+      </div>
+
+      <div key={subTab} className="animate-[fadeSlideIn_.25s_ease] space-y-5">
+        {subTab === "geral" && (
+          <>
+            <Card>
+              <SectionHeader title="Receitas x Despesas (6 meses)" />
+              <div className="h-56 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={evolutionData} margin={{ top: 8, right: 8, left: -18, bottom: 0 }} barGap={4}>
+                    <CartesianGrid vertical={false} stroke="var(--border)" />
+                    <XAxis dataKey="m" tick={{ fontSize: 12, fill: "var(--text2)" }} axisLine={false} tickLine={false} />
+                    <YAxis tick={{ fontSize: 12, fill: "var(--text2)" }} axisLine={false} tickLine={false} tickFormatter={fmtShort} width={44} />
+                    <Tooltip formatter={(v) => fmt(v)} contentStyle={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 12, fontSize: 13, color: "var(--text)" }} cursor={{ fill: "var(--bg)" }} />
+                    <Bar dataKey="receita" fill="var(--success)" radius={[6, 6, 0, 0]} isAnimationActive animationDuration={600} name="Receita" />
+                    <Bar dataKey="despesa" fill="var(--danger)" radius={[6, 6, 0, 0]} isAnimationActive animationDuration={600} name="Despesa" />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </Card>
+            <CategoryDonut data={categoryData} />
+            <EvolutionChart data={evolutionData} />
+          </>
+        )}
+        {subTab === "orcamentos" && <BudgetsScreen progress={budgetProgress} onAdd={() => setModals((m) => ({ ...m, budget: true }))} onDelete={onDeleteBudget} />}
+        {subTab === "metas" && <GoalsScreen goals={goals} onAdd={() => setModals((m) => ({ ...m, goal: true }))} onDelete={onDeleteGoal} onContribute={onContributeGoal} />}
+        {subTab === "linha" && <TimelineScreen txs={txs} />}
+      </div>
+
+      <BudgetModal open={modals.budget} onClose={() => setModals((m) => ({ ...m, budget: false }))} existingCategories={budgetProgress.map((b) => b.category)} onSave={(b) => { onAddBudget(b); setModals((m) => ({ ...m, budget: false })); }} />
+      <GoalModal open={modals.goal} onClose={() => setModals((m) => ({ ...m, goal: false }))} onSave={(g) => { onAddGoal(g); setModals((m) => ({ ...m, goal: false })); }} />
+    </div>
+  );
+}
+
+function ConfigRow({ Icon, label, sub, danger, onClick, right, disabled }) {
+  return (
+    <button onClick={onClick} disabled={disabled} className="flex w-full items-center gap-3 rounded-xl px-2 py-3 text-left transition-colors duration-150 hover:bg-[var(--bg)] disabled:opacity-60">
+      <IconBadge Icon={Icon} tone={danger ? "danger" : "primary"} size={38} />
+      <div className="min-w-0 flex-1">
+        <p className="text-[14px] font-medium" style={{ color: danger ? "var(--danger)" : "var(--text)" }}>{label}</p>
+        {sub && <p className="text-[12px]" style={{ color: "var(--text2)" }}>{sub}</p>}
+      </div>
+      {right ?? <ChevronRight size={16} style={{ color: "var(--text2)" }} />}
+    </button>
+  );
+}
+
+function ConfigScreen({ dark, setDark, onReplayOnboarding, profile, onOpenProfile, notifications, onOpenNotifications }) {
+  const notifStatus = notifications.budgetAlerts || notifications.insightAlerts ? "Ativadas" : "Desativadas";
+  return (
+    <div className="animate-[fadeSlideIn_.25s_ease] space-y-5">
+      <Card pad="p-5" className="flex items-center gap-4">
+        <div className="flex h-14 w-14 items-center justify-center rounded-full text-[18px] font-semibold text-white" style={{ background: "var(--primary)" }}>{initials(profile.name)}</div>
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[16px] font-semibold" style={{ color: "var(--text)" }}>{profile.name}</p>
+          <p className="truncate text-[13px]" style={{ color: "var(--text2)" }}>{profile.email}</p>
+        </div>
+      </Card>
+
+      <Card pad="p-2">
+        <ConfigRow Icon={Palette} label="Aparência" sub={dark ? "Escuro" : "Claro"} onClick={() => setDark((d) => !d)}
+          right={<span role="switch" aria-checked={dark} className="relative h-6 w-11 rounded-full transition-colors duration-200" style={{ background: dark ? "var(--primary)" : "var(--border)" }}><span className="absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all duration-200" style={{ left: dark ? 22 : 2 }} /></span>} />
+        <ConfigRow Icon={CreditCard} label="Contas e cartões" sub="Conecte contas bancárias e cartões automaticamente" disabled right={<Tag tone="text2">Em breve</Tag>} />
+        <ConfigRow Icon={Bell} label="Notificações" sub={notifStatus} onClick={onOpenNotifications} />
+        <ConfigRow Icon={ShieldCheck} label="Privacidade e segurança" disabled right={<Tag tone="text2">Em breve</Tag>} />
+      </Card>
+
+      <Card pad="p-2">
+        <ConfigRow Icon={Cloud} label="Sincronização em nuvem" sub="Em breve — seus dados ficam só neste aparelho" disabled right={<Tag tone="text2">Em breve</Tag>} />
+        <ConfigRow Icon={Wand2} label="Rever apresentação inicial" onClick={onReplayOnboarding} />
+        <ConfigRow Icon={HelpCircle} label="Central de ajuda" disabled right={<Tag tone="text2">Em breve</Tag>} />
+      </Card>
+
+      <Card pad="p-2">
+        <ConfigRow Icon={User} label="Editar perfil" onClick={onOpenProfile} />
+        <ConfigRow Icon={LogOut} label="Sair da conta" danger disabled right={<Tag tone="text2">Em breve</Tag>} />
+      </Card>
+
+      <p className="pb-2 pt-1 text-center text-[12px]" style={{ color: "var(--text2)" }}>Atlas · versão 1.2.0 · dados salvos localmente neste dispositivo</p>
+    </div>
+  );
+}
+
+/* ============================================================================
+   CAMADA 8 — MODAIS E OVERLAYS
+   ========================================================================== */
+
+function ModalShell({ children, onClose, title }) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center" role="dialog" aria-modal="true" aria-label={title}>
+      <div className="absolute inset-0 animate-[fadeIn_.2s_ease] bg-black/40 backdrop-blur-[2px]" onClick={onClose} />
+      <div className="relative z-10 w-full max-w-md animate-[slideUp_.25s_ease] rounded-t-3xl border p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:rounded-3xl" style={{ background: "var(--surface)", borderColor: "var(--border)" }}>
+        <div className="mb-4 flex items-center justify-between">
+          <h3 className="text-[16px] font-semibold" style={{ color: "var(--text)" }}>{title}</h3>
+          <button onClick={onClose} aria-label="Fechar" className="rounded-lg p-1.5 transition-colors duration-150 hover:bg-[var(--bg)]"><X size={18} style={{ color: "var(--text2)" }} /></button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function Stepper({ value, setValue, min = 2, max = 24 }) {
+  return (
+    <div className="flex items-center gap-3">
+      <button onClick={() => setValue(Math.max(min, value - 1))} className="flex h-9 w-9 items-center justify-center rounded-lg border text-[16px] font-semibold transition-colors duration-150 hover:bg-[var(--bg)]" style={{ borderColor: "var(--border)", color: "var(--text)" }}>−</button>
+      <span className="w-10 text-center text-[15px] font-semibold tabular-nums" style={{ color: "var(--text)" }}>{value}x</span>
+      <button onClick={() => setValue(Math.min(max, value + 1))} className="flex h-9 w-9 items-center justify-center rounded-lg border text-[16px] font-semibold transition-colors duration-150 hover:bg-[var(--bg)]" style={{ borderColor: "var(--border)", color: "var(--text)" }}>+</button>
+    </div>
+  );
+}
+
+function QuickAdd({ open, onClose, onSave, defaultType }) {
+  const [type, setType] = useState(defaultType || "despesa");
+  const [amount, setAmount] = useState(""); const [desc, setDesc] = useState(""); const [category, setCategory] = useState("alimentacao");
+  const [mode, setMode] = useState("unico"); // unico | parcelado | recorrente
+  const [installments, setInstallments] = useState(2);
+  const [dayOfMonth, setDayOfMonth] = useState(new Date().getDate());
+  const inputRef = useRef(null);
+
+  useEffect(() => {
+    if (open) {
+      setType(defaultType || "despesa"); setAmount(""); setDesc(""); setCategory("alimentacao");
+      setMode("unico"); setInstallments(2); setDayOfMonth(new Date().getDate());
+      setTimeout(() => inputRef.current?.focus(), 50);
+    }
+  }, [open, defaultType]);
+
+  if (!open) return null;
+  const canSave = amount && Number(amount.replace(",", ".")) > 0 && desc.trim().length > 0;
+
+  const submit = () => {
+    if (!canSave) return;
+    const amt = Number(amount.replace(",", "."));
+    const base = { category, desc: desc.trim(), amount: amt, date: todayISO() };
+    if (type === "despesa" && mode === "parcelado" && installments > 1) {
+      onSave({ kind: "installments", list: generateInstallments(base, installments), message: `Compra parcelada em ${installments}x` });
+    } else if (mode === "recorrente") {
+      const rule = { id: `rule-${Date.now()}`, type, category, desc: desc.trim(), amount: amt, dayOfMonth, lastGenerated: monthKey(new Date()), active: true };
+      const first = { id: Date.now(), type, category, desc: desc.trim(), amount: amt, date: todayISO(), recurringId: rule.id };
+      onSave({ kind: "recurring", list: [first], rule, message: "Lançamento recorrente criado" });
+    } else {
+      onSave({ kind: "single", list: [{ id: Date.now(), type, ...base }], message: type === "receita" ? "Receita adicionada" : "Despesa adicionada" });
+    }
+  };
+
+  return (
+    <ModalShell onClose={onClose} title="Nova movimentação">
+      <div className="mb-4 flex rounded-xl p-1" style={{ background: "var(--bg)" }}>
+        {[{ id: "despesa", label: "Despesa" }, { id: "receita", label: "Receita" }].map((opt) => (
+          <button key={opt.id} onClick={() => { setType(opt.id); if (opt.id === "receita" && mode === "parcelado") setMode("unico"); }}
+            className="flex-1 rounded-lg py-2 text-[13px] font-semibold transition-all duration-200"
+            style={{ background: type === opt.id ? "var(--surface)" : "transparent", color: type === opt.id ? (opt.id === "receita" ? "var(--success)" : "var(--danger)") : "var(--text2)", boxShadow: type === opt.id ? "0 1px 3px rgba(15,23,42,0.08)" : "none" }}>
+            {opt.label}
+          </button>
+        ))}
+      </div>
+
+      <label className="mb-1 block text-[12px] font-medium" style={{ color: "var(--text2)" }}>Valor {mode === "parcelado" ? "total" : ""}</label>
+      <div className="mb-4 flex items-center gap-2 rounded-xl border px-3.5 py-3" style={{ borderColor: "var(--border)", background: "var(--bg)" }}>
+        <span className="text-[15px] font-medium" style={{ color: "var(--text2)" }}>R$</span>
+        <input ref={inputRef} inputMode="decimal" placeholder="0,00" value={amount} onChange={(e) => setAmount(e.target.value.replace(/[^0-9,]/g, ""))} className="w-full bg-transparent text-[20px] font-semibold outline-none" style={{ color: "var(--text)" }} />
+      </div>
+
+      <label className="mb-1 block text-[12px] font-medium" style={{ color: "var(--text2)" }}>Descrição</label>
+      <input placeholder="Ex.: Supermercado" value={desc} onChange={(e) => setDesc(e.target.value)} className="mb-4 w-full rounded-xl border px-3.5 py-3 text-[14px] outline-none transition-colors duration-150 focus:border-[var(--primary)]" style={{ borderColor: "var(--border)", background: "var(--bg)", color: "var(--text)" }} />
+
+      <label className="mb-1.5 block text-[12px] font-medium" style={{ color: "var(--text2)" }}>Categoria</label>
+      <div className="mb-4 grid grid-cols-3 gap-2">
+        {CATEGORIES.map((c) => {
+          const Icon = c.icon, active = category === c.id;
+          return (
+            <button key={c.id} onClick={() => setCategory(c.id)} className="flex min-w-0 flex-col items-center gap-1.5 overflow-hidden rounded-xl border px-1 py-2.5 transition-all duration-150" style={{ borderColor: active ? `var(--${c.color})` : "var(--border)", background: active ? `color-mix(in srgb, var(--${c.color}) 12%, transparent)` : "var(--bg)" }}>
+              <Icon size={17} className="shrink-0" style={{ color: active ? `var(--${c.color})` : "var(--text2)" }} />
+              <span className="w-full truncate text-center text-[11px] font-medium leading-tight" style={{ color: active ? `var(--${c.color})` : "var(--text2)" }}>{c.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      <label className="mb-1.5 block text-[12px] font-medium" style={{ color: "var(--text2)" }}>Repetição</label>
+      <div className="mb-2 grid grid-cols-3 gap-2">
+        {[{ id: "unico", label: "Único", Icon: Check }, { id: "parcelado", label: "Parcelar", Icon: Layers, disabled: type !== "despesa" }, { id: "recorrente", label: "Recorrente", Icon: Repeat }].map((opt) => {
+          const active = mode === opt.id;
+          return (
+            <button key={opt.id} disabled={opt.disabled} onClick={() => setMode(opt.id)} className="flex min-w-0 flex-col items-center gap-1.5 overflow-hidden rounded-xl border px-1 py-2.5 transition-all duration-150 disabled:opacity-30"
+              style={{ borderColor: active ? "var(--primary)" : "var(--border)", background: active ? "var(--primarySoft)" : "var(--bg)" }}>
+              <opt.Icon size={17} className="shrink-0" style={{ color: active ? "var(--primary)" : "var(--text2)" }} />
+              <span className="w-full truncate text-center text-[11px] font-medium leading-tight" style={{ color: active ? "var(--primary)" : "var(--text2)" }}>{opt.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {mode === "parcelado" && (
+        <div className="mb-3 flex items-center justify-between rounded-xl p-3" style={{ background: "var(--bg)" }}>
+          <div>
+            <p className="text-[13px] font-medium" style={{ color: "var(--text)" }}>Número de parcelas</p>
+            {amount && <p className="text-[12px]" style={{ color: "var(--text2)" }}>{installments}x de {fmt(Number(amount.replace(",", ".")) / installments)}</p>}
+          </div>
+          <Stepper value={installments} setValue={setInstallments} />
+        </div>
+      )}
+      {mode === "recorrente" && (
+        <div className="mb-3 flex items-center justify-between rounded-xl p-3" style={{ background: "var(--bg)" }}>
+          <p className="text-[13px] font-medium" style={{ color: "var(--text)" }}>Repete todo dia</p>
+          <input type="number" min={1} max={28} value={dayOfMonth} onChange={(e) => setDayOfMonth(Math.min(28, Math.max(1, Number(e.target.value) || 1)))} className="w-16 rounded-lg border px-2 py-1.5 text-center text-[14px] outline-none" style={{ borderColor: "var(--border)", background: "var(--surface)", color: "var(--text)" }} />
+        </div>
+      )}
+
+      <button onClick={submit} disabled={!canSave} className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl py-3.5 text-[15px] font-semibold text-white transition-all duration-150 disabled:cursor-not-allowed disabled:opacity-40" style={{ background: "var(--primary)" }}>
+        <Plus size={17} /> Salvar movimentação
+      </button>
+    </ModalShell>
+  );
+}
+
+function SearchOverlay({ open, onClose, txs, onDuplicate, onDelete }) {
+  const [query, setQuery] = useState("");
+  const inputRef = useRef(null);
+  useEffect(() => { if (open) { setQuery(""); setTimeout(() => inputRef.current?.focus(), 60); } }, [open]);
+  if (!open) return null;
+  const results = searchTransactions(txs, query);
+  return (
+    <div className="fixed inset-0 z-50 flex flex-col" style={{ background: "var(--bg)" }} role="dialog" aria-modal="true" aria-label="Pesquisar">
+      <div className="flex items-center gap-2 border-b px-4 py-4" style={{ borderColor: "var(--border)" }}>
+        <Search size={18} style={{ color: "var(--text2)" }} />
+        <input ref={inputRef} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Buscar por descrição ou categoria..." className="flex-1 bg-transparent text-[15px] outline-none" style={{ color: "var(--text)" }} />
+        <button onClick={onClose} className="rounded-lg px-3 py-1.5 text-[13px] font-semibold" style={{ color: "var(--primary)" }}>Cancelar</button>
+      </div>
+      <div className="mx-auto w-full max-w-2xl flex-1 overflow-y-auto px-4 py-4">
+        {!query ? (
+          <EmptyState Icon={Search} title="Pesquise seus lançamentos" sub="Digite uma descrição ou categoria, como “mercado” ou “transporte”." />
+        ) : results.length === 0 ? (
+          <EmptyState Icon={Inbox} title="Nada encontrado" sub={`Nenhum resultado para “${query}”.`} />
+        ) : (
+          <Card pad="p-2">
+            <div className="space-y-0.5">
+              {results.map((tx) => <TxRow key={tx.id} tx={tx} onDuplicate={onDuplicate} onDelete={onDelete} />)}
+            </div>
+          </Card>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Toast({ message }) {
+  if (!message) return null;
+  return (
+    <div className="pointer-events-none fixed inset-x-0 top-4 z-[60] flex justify-center px-4">
+      <div className="pointer-events-auto flex animate-[toastIn_.25s_ease] items-center gap-2 rounded-full border px-4 py-2.5 shadow-lg" style={{ background: "var(--surface)", borderColor: "var(--border)" }}>
+        <span className="flex h-5 w-5 items-center justify-center rounded-full" style={{ background: "var(--success)" }}><Check size={13} color="white" strokeWidth={3} /></span>
+        <span className="text-[13px] font-medium" style={{ color: "var(--text)" }}>{message}</span>
+      </div>
+    </div>
+  );
+}
+
+const ONBOARDING_SLIDES = [
+  { mark: true, title: "Bem-vinda ao Atlas", text: "Seu dinheiro. Suas decisões. Seu futuro. Organize receitas e despesas com clareza, sem planilhas e sem complicação." },
+  { Icon: Target, title: "Orçamentos e metas", text: "Defina limites por categoria e junte dinheiro para o que importa, acompanhando o progresso." },
+  { Icon: PlusCircle, title: "Lançamentos em segundos", text: "Toque no botão “+”, preencha o essencial e pronto — leva menos de 15 segundos." },
+];
+
+function Onboarding({ open, onFinish }) {
+  const [step, setStep] = useState(0);
+  useEffect(() => { if (open) setStep(0); }, [open]);
+  if (!open) return null;
+  const slide = ONBOARDING_SLIDES[step];
+  const last = step === ONBOARDING_SLIDES.length - 1;
+  return (
+    <div className="fixed inset-0 z-[70] flex flex-col items-center justify-between px-8 py-12" style={{ background: "var(--bg)" }}>
+      <div className="flex w-full justify-end">
+        <button onClick={onFinish} className="text-[13px] font-medium" style={{ color: "var(--text2)" }}>Pular</button>
+      </div>
+      <div key={step} className="flex flex-1 animate-[fadeSlideIn_.3s_ease] flex-col items-center justify-center text-center">
+        {slide.mark ? (
+          <div className="mb-6"><AtlasMark size={96} radius={28} /></div>
+        ) : (
+          <div className="mb-6 flex h-24 w-24 items-center justify-center rounded-3xl" style={{ background: "var(--primarySoft)", color: "var(--primary)" }}>
+            <slide.Icon size={40} />
+          </div>
+        )}
+        <h2 className="mb-2 text-[22px] font-bold" style={{ color: "var(--text)" }}>{slide.title}</h2>
+        <p className="max-w-xs text-[14.5px] leading-relaxed" style={{ color: "var(--text2)" }}>{slide.text}</p>
+      </div>
+      <div className="w-full max-w-sm">
+        <div className="mb-6 flex justify-center gap-1.5">
+          {ONBOARDING_SLIDES.map((_, i) => <span key={i} className="h-1.5 rounded-full transition-all duration-200" style={{ width: i === step ? 20 : 6, background: i === step ? "var(--primary)" : "var(--border)" }} />)}
+        </div>
+        <div className="flex items-center gap-3">
+          {step > 0 && <button onClick={() => setStep((s) => s - 1)} className="flex h-12 w-12 items-center justify-center rounded-xl border" style={{ borderColor: "var(--border)" }}><ChevronLeft size={18} style={{ color: "var(--text2)" }} /></button>}
+          <button onClick={() => (last ? onFinish() : setStep((s) => s + 1))} className="flex-1 rounded-xl py-3.5 text-[15px] font-semibold text-white transition-transform duration-150 active:scale-[.98]" style={{ background: "var(--primary)" }}>
+            {last ? "Começar" : "Continuar"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ============================================================================
+   CAMADA 9 — NAVEGAÇÃO E LAYOUT
+   ========================================================================== */
+
+function BottomNav({ tab, setTab, onAdd }) {
+  return (
+    <nav className="fixed inset-x-0 bottom-0 z-40 border-t px-1 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 backdrop-blur-lg lg:hidden" style={{ background: "color-mix(in srgb, var(--surface) 92%, transparent)", borderColor: "var(--border)" }} aria-label="Navegação principal">
+      <div className="mx-auto grid max-w-md grid-cols-6 items-center">
+        {NAV.slice(0, 2).map((n) => <NavBtn key={n.id} n={n} tab={tab} setTab={setTab} />)}
+        <div className="flex items-center justify-center">
+          <button onClick={onAdd} aria-label="Adicionar movimentação" className="relative -top-5 flex h-14 w-14 items-center justify-center rounded-full text-white shadow-lg transition-transform duration-150 active:scale-95" style={{ background: "var(--primary)", boxShadow: "0 8px 20px -4px color-mix(in srgb, var(--primary) 60%, transparent)" }}>
+            <Plus size={24} />
+          </button>
+        </div>
+        {NAV.slice(2).map((n) => <NavBtn key={n.id} n={n} tab={tab} setTab={setTab} />)}
+      </div>
+    </nav>
+  );
+}
+function NavBtn({ n, tab, setTab }) {
+  const active = tab === n.id, Icon = n.icon;
+  return (
+    <button
+      onClick={() => setTab(n.id)}
+      aria-current={active ? "page" : undefined}
+      aria-label={n.label}
+      title={n.label}
+      className="flex w-full flex-col items-center justify-center gap-1 rounded-xl py-2.5 transition-colors duration-150"
+    >
+      <Icon size={23} strokeWidth={active ? 2.4 : 2} style={{ color: active ? "var(--primary)" : "var(--text2)" }} />
+      <span className="h-1 w-1 rounded-full transition-opacity duration-150" style={{ background: "var(--primary)", opacity: active ? 1 : 0 }} />
+      <span className="sr-only">{n.label}</span>
+    </button>
+  );
+}
+
+
+function Sidebar({ tab, setTab, onAdd, dark, setDark }) {
+  return (
+    <aside className="fixed inset-y-0 left-0 z-40 hidden w-60 flex-col border-r px-4 py-6 lg:flex" style={{ background: "var(--surface)", borderColor: "var(--border)" }}>
+      <div className="mb-8 flex items-center gap-2.5 px-2">
+        <AtlasMark size={36} radius={11} />
+        <div className="min-w-0 leading-tight">
+          <p className="truncate text-[16px] font-bold" style={{ color: "var(--text)" }}>Atlas</p>
+          <p className="truncate text-[10.5px]" style={{ color: "var(--text2)" }}>Seu dinheiro. Seu futuro.</p>
+        </div>
+      </div>
+      <button onClick={onAdd} className="mb-6 flex items-center justify-center gap-2 rounded-xl py-2.5 text-[14px] font-semibold text-white transition-transform duration-150 active:scale-[.98]" style={{ background: "var(--primary)" }}>
+        <Plus size={16} /> Adicionar
+      </button>
+      <div className="flex flex-1 flex-col gap-1">
+        {NAV.map((n) => {
+          const active = tab === n.id, Icon = n.icon;
+          return (
+            <button key={n.id} onClick={() => setTab(n.id)} className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors duration-150" style={{ background: active ? "var(--primarySoft)" : "transparent", color: active ? "var(--primary)" : "var(--text2)" }}>
+              <Icon size={18} strokeWidth={active ? 2.4 : 2} /><span className="text-[14px] font-medium">{n.label}</span>
+            </button>
+          );
+        })}
+      </div>
+      <button onClick={() => setDark((d) => !d)} className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors duration-150 hover:bg-[var(--bg)]" style={{ color: "var(--text2)" }}>
+        {dark ? <Sun size={18} /> : <Moon size={18} />}<span className="text-[14px] font-medium">{dark ? "Modo claro" : "Modo escuro"}</span>
+      </button>
+    </aside>
+  );
+}
+
+function Header({ dark, setDark, title, onSearch, onOpenNotifications, hasAlerts }) {
+  return (
+    <header className="sticky top-0 z-30 flex items-center justify-between px-5 pb-2 pt-5 lg:px-8" style={{ background: "var(--bg)" }}>
+      <div>
+        <p className="text-[12.5px] font-medium" style={{ color: "var(--text2)" }}>Boa tarde,</p>
+        <h1 className="text-[20px] font-bold tracking-tight" style={{ color: "var(--text)" }}>{title}</h1>
+      </div>
+      <div className="flex items-center gap-2">
+        <button onClick={onSearch} aria-label="Buscar" className="flex h-10 w-10 items-center justify-center rounded-full border transition-colors duration-150 hover:bg-[var(--surface)]" style={{ borderColor: "var(--border)" }}><Search size={17} style={{ color: "var(--text2)" }} /></button>
+        <button onClick={onOpenNotifications} aria-label="Notificações" className="relative flex h-10 w-10 items-center justify-center rounded-full border transition-colors duration-150 hover:bg-[var(--surface)]" style={{ borderColor: "var(--border)" }}>
+          <Bell size={17} style={{ color: "var(--text2)" }} />
+          {hasAlerts && <span className="absolute right-2.5 top-2.5 h-1.5 w-1.5 rounded-full" style={{ background: "var(--danger)" }} />}
+        </button>
+        <button onClick={() => setDark((d) => !d)} aria-label="Alternar tema" className="flex h-10 w-10 items-center justify-center rounded-full border transition-colors duration-150 hover:bg-[var(--surface)] lg:hidden" style={{ borderColor: "var(--border)" }}>
+          {dark ? <Sun size={17} style={{ color: "var(--text2)" }} /> : <Moon size={17} style={{ color: "var(--text2)" }} />}
+        </button>
+      </div>
+    </header>
+  );
+}
+
+/* ============================================================================
+   CAMADA 10 — COMPOSIÇÃO (App)
+   ========================================================================== */
+
+const TITLES = { receitas: "Receitas", despesas: "Despesas", relatorios: "Relatórios", config: "Ajustes" };
+
+export default function App() {
+  const store = useFinanceStore();
+  const [tab, setTab] = useState("dashboard");
+  const [reportSubTab, setReportSubTab] = useState("geral");
+  const [hidden, setHidden] = useState(false);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [modalType, setModalType] = useState("despesa");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [toast, setToast] = useState("");
+  const [modals, setModals] = useState({ budget: false, goal: false });
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [notificationsModalOpen, setNotificationsModalOpen] = useState(false);
+  const notifiedRef = useRef(new Set());
+
+  const showToast = (msg) => { setToast(msg); setTimeout(() => setToast(""), 2200); };
+
+  const goTo = (t, sub) => { setTab(t); if (sub) setReportSubTab(sub); };
+  const openAdd = (type) => { setModalType(type); setModalOpen(true); };
+
+  const handleQuickAddSave = (result) => {
+    store.addTransactions(result.list);
+    if (result.rule) store.addRule(result.rule);
+    setModalOpen(false);
+    showToast(result.message);
+  };
+  const handleDuplicate = (tx) => { store.duplicateTransaction(tx); showToast("Lançamento duplicado"); };
+  const handleDelete = (id) => { store.deleteTransaction(id); showToast("Lançamento excluído"); };
+
+  const handleSaveProfile = (profile) => { store.patchSettings({ profile }); setProfileModalOpen(false); showToast("Perfil atualizado"); };
+  const handleSaveNotifications = (notifications) => { store.patchSettings({ notifications }); setNotificationsModalOpen(false); showToast("Preferências salvas"); };
+  const handleTestNotification = () => sendNotification("Atlas", "Notificação de teste — tudo funcionando. 🎉", showToast);
+
+  const categoryData = useMemo(() => {
+    const curKey = monthKey(new Date());
+    const byCat = sumByCategory(store.txs.filter((t) => t.type === "despesa" && monthKey(t.date) === curKey));
+    return Object.entries(byCat).map(([id, value]) => ({ label: catById(id).label, value, tone: catById(id).color })).sort((a, b) => b.value - a.value);
+  }, [store.txs]);
+
+  const evolutionData = useMemo(() => {
+    const months = [];
+    const now = new Date();
+    for (let i = 5; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const key = monthKey(d);
+      const label = d.toLocaleDateString("pt-BR", { month: "short" }).replace(".", "");
+      const mTxs = store.txs.filter((t) => monthKey(t.date) === key);
+      months.push({ m: label.charAt(0).toUpperCase() + label.slice(1), receita: sumAmount(mTxs.filter((t) => t.type === "receita")), despesa: sumAmount(mTxs.filter((t) => t.type === "despesa")) });
+    }
+    return months;
+  }, [store.txs]);
+
+  const insights = useMemo(() => computeInsights(store.txs), [store.txs]);
+  const budgetProgress = useMemo(() => computeBudgetProgress(store.budgets, store.txs), [store.budgets, store.txs]);
+  const hasActiveAlerts = budgetProgress.some((b) => b.pct >= 1);
+
+  useEffect(() => {
+    if (!store.ready) return;
+    const tag = monthKey(new Date());
+    if (store.settings.notifications?.budgetAlerts) {
+      budgetProgress.forEach((b) => {
+        if (b.pct < 1) return;
+        const key = `budget-${b.id}-${tag}`;
+        if (notifiedRef.current.has(key)) return;
+        notifiedRef.current.add(key);
+        sendNotification("Orçamento estourado", `Você passou do limite de ${catById(b.category).label} este mês.`, showToast);
+      });
+    }
+    if (store.settings.notifications?.insightAlerts && insights.length) {
+      const top = insights[0];
+      const key = `insight-${top.id}-${tag}`;
+      if (!notifiedRef.current.has(key)) {
+        notifiedRef.current.add(key);
+        sendNotification("Insight do Atlas", top.text, showToast);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [store.ready, budgetProgress, insights, store.settings.notifications]);
+
+  const t = store.settings.dark ? THEME.dark : THEME.light;
+  const vars = {
+    "--bg": t.bg, "--surface": t.surface, "--text": t.text, "--text2": t.text2, "--border": t.border,
+    "--primary": t.primary, "--primarySoft": t.primarySoft, "--secondary": t.secondary,
+    "--success": t.success, "--warning": t.warning, "--danger": t.danger,
+  };
+  const setDark = (updater) => store.patchSettings({ dark: typeof updater === "function" ? updater(store.settings.dark) : updater });
+
+  return (
+    <div style={{ ...vars, background: "var(--bg)", fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif" }} className="min-h-screen w-full transition-colors duration-300">
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+        @keyframes fadeSlideIn { from { opacity:0; transform: translateY(6px);} to {opacity:1; transform:translateY(0);} }
+        @keyframes fadeIn { from {opacity:0} to {opacity:1} }
+        @keyframes slideUp { from {opacity:0; transform: translateY(24px);} to {opacity:1; transform: translateY(0);} }
+        @keyframes toastIn { from {opacity:0; transform: translateY(-10px);} to {opacity:1; transform: translateY(0);} }
+        * { -webkit-tap-highlight-color: transparent; }
+        button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 8px; }
+        @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; } }
+        ::-webkit-scrollbar { width: 8px; height: 8px; }
+        ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 8px; }
+      `}</style>
+
+      {store.ready && <Onboarding open={!store.settings.onboardingSeen} onFinish={() => store.patchSettings({ onboardingSeen: true })} />}
+
+      <Sidebar tab={tab} setTab={setTab} onAdd={() => openAdd("despesa")} dark={store.settings.dark} setDark={setDark} />
+
+      <div className="lg:pl-60">
+        <Header
+          dark={store.settings.dark} setDark={setDark}
+          title={tab === "dashboard" ? (store.settings.profile.name.split(" ")[0] || "Início") : TITLES[tab]}
+          onSearch={() => setSearchOpen(true)}
+          onOpenNotifications={() => setNotificationsModalOpen(true)}
+          hasAlerts={hasActiveAlerts}
+        />
+        <main className="mx-auto max-w-2xl px-5 pb-28 pt-2 lg:px-8 lg:pb-10">
+          {tab === "dashboard" && (
+            <DashboardScreen
+              loading={!store.ready} txs={store.txs} hidden={hidden} setHidden={setHidden}
+              categoryData={categoryData} evolutionData={evolutionData} insights={insights}
+              budgetProgress={budgetProgress} goals={store.goals} onGoTo={goTo}
+            />
+          )}
+          {tab === "receitas" && <ListScreen type="receita" txs={store.txs} loading={!store.ready} onDelete={handleDelete} onDuplicate={handleDuplicate} onOpenAdd={openAdd} />}
+          {tab === "despesas" && <ListScreen type="despesa" txs={store.txs} loading={!store.ready} onDelete={handleDelete} onDuplicate={handleDuplicate} onOpenAdd={openAdd} />}
+          {tab === "relatorios" && (
+            <ReportsScreen
+              subTab={reportSubTab} setSubTab={setReportSubTab} categoryData={categoryData} evolutionData={evolutionData}
+              budgetProgress={budgetProgress} goals={store.goals} txs={store.txs} loading={!store.ready}
+              onAddBudget={store.saveBudget} onDeleteBudget={store.deleteBudget}
+              onAddGoal={store.saveGoal} onDeleteGoal={store.deleteGoal} onContributeGoal={store.contributeGoal}
+              modals={modals} setModals={setModals}
+            />
+          )}
+          {tab === "config" && (
+            <ConfigScreen
+              dark={store.settings.dark} setDark={setDark}
+              onReplayOnboarding={() => store.patchSettings({ onboardingSeen: false })}
+              profile={store.settings.profile} onOpenProfile={() => setProfileModalOpen(true)}
+              notifications={store.settings.notifications} onOpenNotifications={() => setNotificationsModalOpen(true)}
+            />
+          )}
+        </main>
+      </div>
+
+      <BottomNav tab={tab} setTab={setTab} onAdd={() => openAdd(tab === "receitas" ? "receita" : "despesa")} />
+      <QuickAdd open={modalOpen} onClose={() => setModalOpen(false)} onSave={handleQuickAddSave} defaultType={modalType} />
+      <SearchOverlay open={searchOpen} onClose={() => setSearchOpen(false)} txs={store.txs} onDuplicate={handleDuplicate} onDelete={handleDelete} />
+      <ProfileModal open={profileModalOpen} onClose={() => setProfileModalOpen(false)} profile={store.settings.profile} onSave={handleSaveProfile} />
+      <NotificationsModal open={notificationsModalOpen} onClose={() => setNotificationsModalOpen(false)} notifications={store.settings.notifications} onSave={handleSaveNotifications} onTest={handleTestNotification} />
+      <Toast message={toast} />
+    </div>
+  );
+}

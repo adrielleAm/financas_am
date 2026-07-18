@@ -1,167 +1,133 @@
-# 💰 Finanças Pessoais - PWA
+# Atlas — Finanças pessoais
 
-Aplicativo web progressivo (PWA) para controle de finanças pessoais com notificações em tempo real, análise de gastos e visualização de crédito/débito.
+Seu dinheiro. Suas decisões. Seu futuro.
 
-## ✨ Funcionalidades
+App de controle financeiro pessoal em React + Vite: dashboard com insights locais, orçamentos por categoria, metas, parcelamento, recorrência, busca com filtros rápidos e linha do tempo. Offline-first, instalável como PWA.
 
-### 📊 Dashboard Principal
-- **Card de Saldo** - Visualização destacada do saldo (verde = crédito, vermelho = débito)
-- **Histórico de Crédito/Débito** - Últimos 3 meses com status de crédito/débito
-- **Gráfico de Evolução** - Últimos 6 meses de receitas vs gastos
-- **Previsão de Gastos** - Baseada na média dos últimos 3 meses
-- **Análise por Categoria** - Gastos distribuídos por categoria
+## Rodando localmente
 
-### 💳 Gerenciamento de Transações
-- Adicionar gastos e receitas com categorias
-- 8 categorias pré-definidas (Moradia, Alimentação, Transporte, etc)
-- Filtro por mês selecionado
-- Exclusão de transações
-
-### 🔒 Gastos Fixos
-- Cadastro de despesas recorrentes (aluguel, assinaturas, etc)
-- Definição de dia do vencimento
-- Ativar/desativar gastos fixos
-- Cálculo automático do total mensal
-
-### 🔔 Notificações PWA
-- **Alerta de Saldo Negativo** - Notificação quando saldo fica negativo ou muito negativo
-- **Lembretes Diários** - Lembrete para registrar despesas do dia
-- **Funciona Offline** - Service Worker para modo offline
-
-### 💾 Backup & Restore
-- Exportar dados em JSON
-- Importar backup anterior
-- Dados persistidos no localStorage
-
-## 🚀 Como Usar
-
-### Instalação Rápida
+Pré-requisito: Node.js 18.18+ (recomendado 20 — veja `.nvmrc`).
 
 ```bash
-# Instalar dependências
 npm install
-
-# Desenvolvimento com hot reload
 npm run dev
-
-# Build para produção
-npm run build
 ```
 
-### Usar como App Nativo
+Abre em `http://localhost:5173`.
 
-#### 📱 iOS (Safari)
-1. Abra em Safari: `http://seu-dominio.com`
-2. Toque em **Compartilhar** (ícone de caixa com seta)
-3. Selecione **"Adicionar à Tela de Início"**
-4. A app aparecerá como ícone nativo na home
+## Scripts disponíveis
 
-#### 🤖 Android (Chrome)
-1. Abra em Chrome
-2. Toque no menu (⋮) → **"Instalar app"**
-3. Ou toque no ícone de instalação que aparece na barra de endereço
+| Comando | O que faz |
+|---|---|
+| `npm run dev` | Ambiente de desenvolvimento com hot reload |
+| `npm run build` | Build de produção em `dist/` (inclui geração do manifest e service worker do PWA) |
+| `npm run preview` | Serve o build de produção localmente, para conferir antes de publicar |
+| `npm run lint` | Roda o ESLint no projeto |
 
-#### 💻 Desktop (Chrome/Edge)
-1. Toque no ícone de instalação na barra de endereço
-2. Ou vá em Menu → **"Instalar app"**
+## Publicando na Vercel
 
-## 📊 Estrutura de Dados
+1. Suba este repositório no GitHub/GitLab/Bitbucket.
+2. Na Vercel, "New Project" → importe o repositório.
+3. A Vercel detecta o framework (Vite) automaticamente a partir de `vercel.json` e do `package.json` — build command, install command e output directory (`dist`) já vêm configurados. Não é preciso alterar nada manualmente.
+4. Deploy.
 
-### Transação
-```javascript
-{
-  id: "timestamp",
-  desc: "Descrição",
-  amount: 100.00,
-  category: "alimentacao",
-  date: "2024-06-22",
-  type: "expense" | "income"
-}
+Não há variáveis de ambiente obrigatórias (veja `.env.example`).
+
+## Estrutura do projeto
+
+```
+atlas-app/
+├─ public/                  # Assets estáticos servidos como estão
+│  ├─ favicon.svg           # Marca Atlas (mesmo desenho do AtlasMark no app)
+│  ├─ favicon.ico
+│  ├─ icon-192.png
+│  ├─ icon-512.png
+│  ├─ icon-512-maskable.png
+│  ├─ apple-touch-icon.png
+│  └─ robots.txt
+├─ scripts/
+│  └─ generate-icons.py     # Script usado para gerar os PNGs acima a partir da marca
+├─ src/
+│  ├─ App.jsx                # Todo o app (UI + lógica) — não alterado nesta rodada, apenas movido para cá
+│  ├─ main.jsx                # Entry point do React
+│  └─ index.css               # Diretivas do Tailwind + reset mínimo
+├─ index.html                 # Entrada do Vite (fontes, meta tags, ícone)
+├─ vite.config.js             # Vite + plugin React + plugin PWA (manifest/SW automáticos)
+├─ tailwind.config.js
+├─ postcss.config.js
+├─ eslint.config.js
+├─ jsconfig.json              # Alias de import (@/) e IntelliSense no VS Code
+├─ vercel.json                # Configuração de deploy
+├─ .env.example
+├─ .gitignore
+└─ .nvmrc
 ```
 
-### Gasto Fixo
-```javascript
-{
-  id: "timestamp",
-  desc: "Aluguel",
-  amount: 1500.00,
-  category: "moradia",
-  day: 5,
-  active: true,
-  createdAt: "2024-06-22"
-}
-```
+`App.jsx` continua organizado internamente em 10 camadas comentadas (domínio → persistência → lógica de negócio pura → seed → hook de estado → UI → composição). Ver detalhes na seção seguinte.
 
-## 🔔 Sistema de Notificações
+## Arquitetura em camadas (dentro de `src/App.jsx`)
 
-O app utiliza a **Notification API** do navegador para enviar alertas:
+| Camada | Papel | Pasta equivalente em um projeto multi-arquivo |
+|---|---|---|
+| 1. Domínio | Constantes, categorias, tema de cores | `src/domain/` |
+| 2. Persistência | Adapter único de leitura/escrita (`loadCollection`/`saveCollection`) | `src/lib/storage.js` |
+| 3. Lógica de negócio | Funções puras: insights, parcelamento, recorrência, filtros, busca | `src/lib/finance.js` |
+| 4. Dados iniciais | Seed usado só no primeiro uso | `src/lib/seed.js` |
+| 5. Hook de estado | `useFinanceStore()` — repositório que a UI consome | `src/hooks/useFinanceStore.js` |
+| 6–9. UI | Componentes reutilizáveis, telas, modais, navegação | `src/components/`, `src/screens/` |
+| 10. Composição | `App` — monta tudo | `src/App.jsx` |
 
-1. **Na primeira abertura**, o app solicita permissão para notificações
-2. **Notificações habilitadas** = Alertas quando saldo fica negativo
-3. **Service Worker** = Funciona mesmo com a app fechada (se permissão concedida)
+A UI nunca fala diretamente com o armazenamento — só conhece `useFinanceStore()`. Para adicionar login, sincronização em nuvem ou Open Finance no futuro, basta trocar a Camada 2 e ajustar o hook; nenhuma tela precisa mudar. O placeholder "Sincronização em nuvem — Em breve" já existe em Ajustes como ponto de extensão visível.
 
-### Tipos de Notificações
-- ⚠️ Saldo negativo
-- ⚠️ Saldo muito negativo (< -R$ 500)
-- 📝 Lembretes diários (em desenvolvimento)
+## Persistência de dados
 
-## 🛠️ Tecnologias
+Dois modos, escolhidos automaticamente:
 
-- **React 19** - UI
-- **Vite** - Build tool
-- **Service Workers** - Funcionalidade PWA
-- **IndexedDB/localStorage** - Persistência de dados
-- **Notification API** - Notificações do navegador
+- **Dentro do Claude.ai (artifact)**: usa `window.storage`, oferecido pelo ambiente.
+- **Fora dele — inclusive em produção na Vercel**: cai automaticamente para `localStorage` do navegador. Essa foi a única adição feita ao código nesta rodada de infraestrutura (isolada na Camada 2, sem tocar em UI ou regras de negócio) — sem ela, o app publicado não guardaria nada entre uma visita e outra.
 
-## 📝 Categorias Disponíveis
+Coleções salvas: `settings`, `transactions`, `budgets`, `goals`, `recurring-rules`. Cada mutação persiste imediatamente.
 
-- 🏠 **Moradia** - Aluguel, condomínio, etc
-- 🍽️ **Alimentação** - Comida, restaurantes, supermercado
-- 🚗 **Transporte** - Combustível, passagens, uber
-- ❤️ **Saúde** - Medicamentos, consultórios
-- 🎬 **Lazer** - Diversão, cinema, viagens
-- 📚 **Educação** - Cursos, livros
-- 📱 **Assinaturas** - Netflix, gym, software
-- 💼 **Outros** - Itens diversos
+## PWA (instalável)
 
-## 💡 Dicas
+Configurado via `vite-plugin-pwa` em `vite.config.js`:
+- Manifest (`manifest.webmanifest`) e service worker (Workbox) são **gerados automaticamente no build** — nada para escrever ou manter à mão.
+- `registerType: "autoUpdate"`: novas versões substituem o cache sozinhas.
+- Ícones em `public/` cobrem Android (192/512), maskable (512, com margem de segurança) e iOS (`apple-touch-icon.png`).
 
-### Backup Regular
-- Exporte seus dados mensalmente
-- Use a opção "⚙️ Dados & Backup"
-- Guarde em local seguro
+## Testes da lógica de negócio
 
-### Melhor Performance
-- Use em navegadores modernos (Chrome, Safari, Firefox, Edge)
-- Ative notificações para não perder alertas
-- Instale como app para melhor experiência
+Não há um runner de testes configurado neste pacote de infraestrutura (Jest/Vitest) para não alterar o comportamento existente sem pedido explícito. Como já estava documentado no código, `runSelfTests()` (dentro da Camada 3) valida com `console.assert`, uma vez por sessão, no console do navegador:
+- `addMonths` (virada de ano e ajuste de dia 31→28/30)
+- `generateInstallments` (soma total e numeração)
+- `generateRecurringOccurrences` (preenchimento idempotente de meses faltantes)
+- `monthsBetween`, `isInRange`
 
-### Privacidade
-- ✅ Todos os dados ficam no **seu dispositivo**
-- ✅ Nenhum envio para servidor
-- ✅ Funciona completamente offline
+Para formalizar isso em CI, o caminho recomendado é adicionar `vitest` como devDependency, extrair a Camada 3 para `src/lib/finance.js` e portar os casos de `runSelfTests()` para `finance.test.js` — sem reescrever lógica.
 
-## 🐛 Troubleshooting
+## Navegador com suporte
 
-### Notificações não aparecem
-- Verifique as permissões do navegador
-- Permita notificações na aba de configurações
-- Reinstale a app PWA
+O app usa `color-mix()` em CSS (Chrome/Edge 111+, Safari 16.4+, Firefox 113+). Em navegadores mais antigos, cores de fundo com transparência calculada podem não aparecer — o layout e a funcionalidade não são afetados.
 
-### Dados desapareceram
-- Limpe o cache/cookies pode perder dados
-- Use backup para restaurar
-- Tente abrir em modo anônimo
+## Funcionalidades
 
-### App muito lenta
-- Limpe o histórico/cache
-- Desinstale e reinstale a PWA
-- Use navegador moderno atualizado
+- **Dashboard inteligente**: insights locais (sem IA externa), comparando o mês atual com o anterior por categoria, mais alerta de economia alta ou despesas ultrapassando receita.
+- **Orçamentos por categoria**: limite mensal com barra de progresso (verde/amarelo/vermelho).
+- **Metas financeiras**: valor-alvo, aportes manuais, prazo opcional.
+- **Lançamento rápido**: botão flutuante, formulário enxuto, leva poucos segundos.
+- **Parcelamento**: gera N transações futuras automaticamente, uma por mês, com rótulo "i/N".
+- **Recorrência**: regras mensais que geram a transação sozinhas ao abrir o app em um novo mês (idempotente).
+- **Busca global e filtros rápidos**: Hoje / Esta semana / Este mês / Personalizado, mais busca por texto.
+- **Duplicar lançamento**: ação rápida em qualquer transação.
+- **Linha do tempo**: histórico agrupado por dia com saldo do dia.
+- **Onboarding curto**: 3 telas, revisável em Ajustes.
+- **Estados vazios ilustrados** em todas as listas.
+- **Modo claro/escuro**, com paleta definida via CSS variables.
+- **Menu inferior só com ícones**, com indicador de item ativo e rótulos acessíveis para leitores de tela.
 
-## 📄 Licença
+## Limitações conhecidas
 
-Código aberto para uso pessoal.
-
----
-
-**Desenvolvido com ❤️ para controle financeiro pessoal**
+- Sem sync entre aparelhos até login/nuvem serem implementados (dados ficam no navegador de cada dispositivo).
+- "Próximos vencimentos" no dashboard é uma lista estática de exemplo, não gerada a partir de contas reais.
+- Sem autenticação — o perfil exibido é fixo.
+- Não há `package-lock.json` neste pacote: ele é gerado automaticamente no primeiro `npm install` e deve ser commitado no repositório para builds reprodutíveis na Vercel.

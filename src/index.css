@@ -1,0 +1,17 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Estilos globais mínimos. Toda a customização visual do app (cores, fontes,
+   animações, foco visível, etc.) já vive dentro do próprio App.jsx, em uma
+   tag <style> escopada ao componente — mantida como está, sem duplicação
+   aqui, para não divergir do design já aprovado. */
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+}
