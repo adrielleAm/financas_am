@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from "react";
+import { createClient } from "@supabase/supabase-js";
 import {
   LayoutDashboard, ArrowDownCircle, ArrowUpCircle, BarChart3, Settings,
   Plus, Moon, Sun, Eye, EyeOff, TrendingUp, TrendingDown, PiggyBank,
@@ -6,7 +7,7 @@ import {
   ChevronRight, ChevronLeft, Home as HomeIcon, Trash2, User, ShieldCheck,
   CreditCard, Palette, HelpCircle, LogOut, Search, Sparkles,
   AlertTriangle, Repeat, Layers, Target, Copy, CalendarRange, Cloud,
-  Compass, PlusCircle, Inbox, Wand2,
+  Compass, PlusCircle, Inbox, Wand2, Loader2,
 } from "lucide-react";
 import {
   ResponsiveContainer, PieChart, Pie, Cell, LineChart, Line, XAxis, YAxis,
@@ -127,64 +128,108 @@ function sendNotification(title, body, onFallback) {
 }
 
 /* ============================================================================
-   CAMADA 2 — PERSISTÊNCIA (adapter)
-   Único ponto de contato com o armazenamento. Usa window.storage quando
-   disponível (dentro do ambiente de artifacts do Claude); fora dele — como
-   em produção na Vercel — cai automaticamente para localStorage, mantendo
-   os dados salvos por dispositivo/navegador. Trocar por sync em nuvem /
-   Open Finance no futuro exige mudar apenas este bloco — o resto do app
-   não sabe de onde os dados vêm.
+   CAMADA 2 — PERSISTÊNCIA E AUTENTICAÇÃO (adapter)
+   Único ponto de contato com o backend. Usa Supabase (Postgres + Auth) —
+   login é obrigatório, não existe mais modo convidado. Trocar de provedor
+   no futuro exige mudar apenas este bloco. Schema e políticas de segurança
+   em supabase/schema.sql; plano completo em docs/SUPABASE_MIGRATION.md.
    ========================================================================== */
 
-const STORE_KEYS = {
-  settings: "settings", transactions: "transactions", budgets: "budgets",
-  goals: "goals", rules: "recurring-rules",
-};
+const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
+const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
+const supabaseConfigured = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
+const supabase = supabaseConfigured ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
 
-const LOCAL_PREFIX = "atlas:";
-const hasArtifactStorage = () => typeof window !== "undefined" && !!window.storage;
-const hasLocalStorage = () => typeof window !== "undefined" && !!window.localStorage;
+const TABLES = { transactions: "transactions", budgets: "budgets", goals: "goals", rules: "recurring_rules" };
 
-async function loadCollection(key, fallback) {
-  if (hasArtifactStorage()) {
-    try {
-      const res = await window.storage.get(key, false);
-      if (!res || res.value == null) return fallback;
-      return JSON.parse(res.value);
-    } catch {
-      return fallback;
-    }
-  }
-  if (hasLocalStorage()) {
-    try {
-      const raw = window.localStorage.getItem(LOCAL_PREFIX + key);
-      return raw == null ? fallback : JSON.parse(raw);
-    } catch {
-      return fallback;
-    }
-  }
-  return fallback;
+/* ---- Autenticação — sessão observada em tempo real, sem modo convidado. ---- */
+function useSupabaseAuth() {
+  const [session, setSession] = useState(undefined); // undefined = carregando, null = deslogado
+  useEffect(() => {
+    if (!supabase) { setSession(null); return; }
+    supabase.auth.getSession().then(({ data }) => setSession(data.session ?? null));
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, next) => setSession(next));
+    return () => listener.subscription.unsubscribe();
+  }, []);
+
+  return {
+    session,
+    user: session?.user ?? null,
+    signUp: async (email, password) => { const { error } = await supabase.auth.signUp({ email, password }); return error?.message ?? null; },
+    signIn: async (email, password) => { const { error } = await supabase.auth.signInWithPassword({ email, password }); return error?.message ?? null; },
+    signOut: async () => { await supabase.auth.signOut(); },
+  };
 }
-async function saveCollection(key, value) {
-  if (hasArtifactStorage()) {
-    try {
-      await window.storage.set(key, JSON.stringify(value), false);
-      return true;
-    } catch (e) {
-      console.error("Falha ao salvar", key, e);
-      return false;
-    }
+
+/* ---- Conversores entre as colunas das tabelas (snake_case, ver schema.sql)
+   e o formato que o resto do app usa (camelCase) — isolados aqui de propósito,
+   nenhuma outra camada precisa saber que essa tradução existe. ---- */
+function rowToTx(row) {
+  const tx = { id: row.id, type: row.type, category: row.category, desc: row.description, amount: Number(row.amount), date: row.date };
+  if (row.installment_group_id) { tx.installmentGroupId = row.installment_group_id; tx.installmentIndex = row.installment_index; tx.installmentTotal = row.installment_total; }
+  if (row.recurring_id) tx.recurringId = row.recurring_id;
+  return tx;
+}
+function txToRow(tx, userId) {
+  return {
+    id: tx.id, user_id: userId, type: tx.type, category: tx.category, description: tx.desc,
+    amount: tx.amount, date: tx.date,
+    installment_group_id: tx.installmentGroupId || null, installment_index: tx.installmentIndex || null, installment_total: tx.installmentTotal || null,
+    recurring_id: tx.recurringId || null,
+  };
+}
+function rowToBudget(row) { return { id: row.id, category: row.category, limit: Number(row.limit_amount) }; }
+function budgetToRow(b, userId) { return { id: b.id, user_id: userId, category: b.category, limit_amount: b.limit }; }
+function rowToGoal(row) { return { id: row.id, name: row.name, target: Number(row.target), saved: Number(row.saved), deadline: row.deadline }; }
+function goalToRow(g, userId) { return { id: g.id, user_id: userId, name: g.name, target: g.target, saved: g.saved, deadline: g.deadline || null }; }
+function rowToRule(row) { return { id: row.id, type: row.type, category: row.category, desc: row.description, amount: Number(row.amount), dayOfMonth: row.day_of_month, lastGenerated: row.last_generated, active: row.active }; }
+function ruleToRow(r, userId) { return { id: r.id, user_id: userId, type: r.type, category: r.category, description: r.desc, amount: r.amount, day_of_month: r.dayOfMonth, last_generated: r.lastGenerated, active: r.active }; }
+function rowToSettings(row) {
+  return {
+    dark: row.dark_mode, onboardingSeen: row.onboarding_seen,
+    profile: { name: row.name || "", email: row.email || "" },
+    notifications: { budgetAlerts: row.notify_budget_alerts, insightAlerts: row.notify_insight_alerts },
+  };
+}
+function settingsToRow(s) {
+  return {
+    name: s.profile?.name || "", dark_mode: s.dark, onboarding_seen: s.onboardingSeen,
+    notify_budget_alerts: s.notifications?.budgetAlerts ?? true, notify_insight_alerts: s.notifications?.insightAlerts ?? false,
+    updated_at: new Date().toISOString(),
+  };
+}
+
+async function fetchTable(table, userId, mapper) {
+  const { data, error } = await supabase.from(table).select("*").eq("user_id", userId);
+  if (error) { console.error(`Falha ao carregar ${table}`, error); return []; }
+  return (data || []).map(mapper);
+}
+async function fetchProfile(userId) {
+  const { data, error } = await supabase.from("profiles").select("*").eq("id", userId).maybeSingle();
+  if (error || !data) { console.error("Falha ao carregar perfil", error); return null; }
+  return rowToSettings(data);
+}
+async function insertRow(table, row) { const { error } = await supabase.from(table).insert(row); if (error) console.error(`Falha ao inserir em ${table}`, error); return !error; }
+async function updateRow(table, id, patch) { const { error } = await supabase.from(table).update(patch).eq("id", id); if (error) console.error(`Falha ao atualizar ${table}`, error); return !error; }
+async function deleteRow(table, id) { const { error } = await supabase.from(table).delete().eq("id", id); if (error) console.error(`Falha ao excluir de ${table}`, error); return !error; }
+async function upsertProfile(userId, patch) { const { error } = await supabase.from("profiles").update(patch).eq("id", userId); if (error) console.error("Falha ao salvar perfil", error); return !error; }
+
+/* ---- Leitura "legada" do localStorage — usada só uma vez, na migração
+   automática oferecida logo após o primeiro login (ver Camada 5). Não é
+   mais o caminho de persistência ativo do app. ---- */
+const LOCAL_PREFIX = "atlas:";
+function readLegacyLocalCollection(key) {
+  if (typeof window === "undefined" || !window.localStorage) return null;
+  try {
+    const raw = window.localStorage.getItem(LOCAL_PREFIX + key);
+    return raw == null ? null : JSON.parse(raw);
+  } catch {
+    return null;
   }
-  if (hasLocalStorage()) {
-    try {
-      window.localStorage.setItem(LOCAL_PREFIX + key, JSON.stringify(value));
-      return true;
-    } catch (e) {
-      console.error("Falha ao salvar", key, e);
-      return false;
-    }
-  }
-  return false;
+}
+function clearLegacyLocalData() {
+  if (typeof window === "undefined" || !window.localStorage) return;
+  ["settings", "transactions", "budgets", "goals", "recurring-rules"].forEach((k) => window.localStorage.removeItem(LOCAL_PREFIX + k));
 }
 
 /* ============================================================================
@@ -423,12 +468,12 @@ const SEED_SETTINGS = {
 
 /* ============================================================================
    CAMADA 5 — HOOK DE ESTADO (repositório da UI)
-   Ponto único que a interface usa para ler e mudar dados. Quando existir
-   login/sync na nuvem, só este hook muda (ex.: trocar loadCollection por
-   uma chamada de API) — telas e componentes continuam iguais.
+   Ponto único que a interface usa para ler e mudar dados. Recebe o userId
+   da sessão autenticada (Camada 2) e fala com as tabelas do Supabase —
+   telas e componentes não sabem disso, só chamam as funções abaixo.
    ========================================================================== */
 
-function useFinanceStore() {
+function useFinanceStore(userId) {
   const [ready, setReady] = useState(false);
   const [settings, setSettings] = useState(SEED_SETTINGS);
   const [txs, setTxs] = useState([]);
@@ -436,72 +481,136 @@ function useFinanceStore() {
   const [goals, setGoals] = useState([]);
   const [rules, setRules] = useState([]);
   const [saveError, setSaveError] = useState(0);
+  const [migration, setMigration] = useState({ available: false, importing: false });
 
-  // Ponto único de escrita: se saveCollection falhar (armazenamento cheio,
-  // modo privado bloqueando localStorage etc.), incrementa saveError — o
-  // App observa essa mudança e avisa o usuário com um toast, em vez de a
-  // falha ficar só no console.
-  const persist = (key, value) => {
-    saveCollection(key, value).then((ok) => { if (!ok) setSaveError((n) => n + 1); });
-  };
+  // Toda escrita passa por aqui: se a chamada ao Supabase falhar (rede, RLS,
+  // etc.), incrementa saveError — o App observa isso e avisa com um toast,
+  // em vez de a falha ficar só no console.
+  const noteResult = (ok) => { if (!ok) setSaveError((n) => n + 1); };
 
   useEffect(() => {
+    if (!userId) return;
+    let cancelled = false;
     (async () => {
-      const [s, t, b, g, r] = await Promise.all([
-        loadCollection(STORE_KEYS.settings, SEED_SETTINGS),
-        loadCollection(STORE_KEYS.transactions, SEED_TX),
-        loadCollection(STORE_KEYS.budgets, SEED_BUDGETS),
-        loadCollection(STORE_KEYS.goals, SEED_GOALS),
-        loadCollection(STORE_KEYS.rules, SEED_RULES),
+      const [loadedSettings, t, b, g, r] = await Promise.all([
+        fetchProfile(userId),
+        fetchTable(TABLES.transactions, userId, rowToTx),
+        fetchTable(TABLES.budgets, userId, rowToBudget),
+        fetchTable(TABLES.goals, userId, rowToGoal),
+        fetchTable(TABLES.rules, userId, rowToRule),
       ]);
-      // Mescla com os defaults: protege contra settings salvos antes de
-      // "profile"/"notifications" existirem (ex.: sessão anterior no navegador).
-      const mergedSettings = {
-        ...SEED_SETTINGS,
-        ...s,
-        profile: { ...SEED_SETTINGS.profile, ...(s?.profile || {}) },
-        notifications: { ...SEED_SETTINGS.notifications, ...(s?.notifications || {}) },
-      };
+      if (cancelled) return;
+
       const { newTxs, updatedRules } = generateRecurringOccurrences(r, new Date());
       const mergedTxs = newTxs.length ? [...newTxs, ...t] : t;
-      setSettings(mergedSettings); setTxs(mergedTxs); setBudgets(b); setGoals(g); setRules(updatedRules);
-      if (newTxs.length) { persist(STORE_KEYS.transactions, mergedTxs); persist(STORE_KEYS.rules, updatedRules); }
+      setSettings(loadedSettings || SEED_SETTINGS);
+      setTxs(mergedTxs); setBudgets(b); setGoals(g); setRules(updatedRules);
+
+      if (newTxs.length) {
+        newTxs.forEach((tx) => insertRow(TABLES.transactions, txToRow(tx, userId)).then(noteResult));
+        updatedRules.forEach((rule) => {
+          const original = r.find((x) => x.id === rule.id);
+          if (original && original.lastGenerated !== rule.lastGenerated) {
+            updateRow(TABLES.rules, rule.id, { last_generated: rule.lastGenerated }).then(noteResult);
+          }
+        });
+      }
+
+      // Conta recém-criada (zerada) + dados antigos deste navegador? Oferece
+      // importar uma única vez (ver importLegacyData mais abaixo).
+      const accountIsEmpty = t.length === 0 && b.length === 0 && g.length === 0 && r.length === 0;
+      const legacyTx = readLegacyLocalCollection("transactions");
+      setMigration({ available: accountIsEmpty && !!legacyTx && legacyTx.length > 0, importing: false });
+
       setReady(true);
       if (!window.__financeTestsRan) { window.__financeTestsRan = true; runSelfTests(); }
     })();
-  }, []);
+    return () => { cancelled = true; };
+  }, [userId]);
 
-  const patchSettings = (patch) => setSettings((s) => { const next = { ...s, ...patch }; persist(STORE_KEYS.settings, next); return next; });
+  const importLegacyData = async () => {
+    setMigration((m) => ({ ...m, importing: true }));
+    const legacyTx = readLegacyLocalCollection("transactions") || [];
+    const legacyBudgets = readLegacyLocalCollection("budgets") || [];
+    const legacyGoals = readLegacyLocalCollection("goals") || [];
+    const legacyRules = readLegacyLocalCollection("recurring-rules") || [];
 
-  const addTransactions = (list) => setTxs((prev) => { const next = [...list, ...prev]; persist(STORE_KEYS.transactions, next); return next; });
-  const deleteTransaction = (id) => setTxs((prev) => { const next = prev.filter((t) => t.id !== id); persist(STORE_KEYS.transactions, next); return next; });
+    await Promise.all([
+      ...legacyTx.map((tx) => insertRow(TABLES.transactions, txToRow({ ...tx, id: generateId() }, userId))),
+      ...legacyBudgets.map((b) => insertRow(TABLES.budgets, budgetToRow({ ...b, id: generateId() }, userId))),
+      ...legacyGoals.map((g) => insertRow(TABLES.goals, goalToRow({ ...g, id: generateId() }, userId))),
+      ...legacyRules.map((r) => insertRow(TABLES.rules, ruleToRow({ ...r, id: generateId() }, userId))),
+    ]);
+    clearLegacyLocalData();
+
+    const [t, b, g, r] = await Promise.all([
+      fetchTable(TABLES.transactions, userId, rowToTx),
+      fetchTable(TABLES.budgets, userId, rowToBudget),
+      fetchTable(TABLES.goals, userId, rowToGoal),
+      fetchTable(TABLES.rules, userId, rowToRule),
+    ]);
+    setTxs(t); setBudgets(b); setGoals(g); setRules(r);
+    setMigration({ available: false, importing: false });
+  };
+  const dismissMigration = () => setMigration((m) => ({ ...m, available: false }));
+
+  const patchSettings = (patch) => setSettings((s) => {
+    const next = {
+      ...s, ...patch,
+      profile: { ...s.profile, ...(patch.profile || {}) },
+      notifications: { ...s.notifications, ...(patch.notifications || {}) },
+    };
+    upsertProfile(userId, settingsToRow(next)).then(noteResult);
+    return next;
+  });
+
+  const addTransactions = (list) => {
+    setTxs((prev) => [...list, ...prev]);
+    list.forEach((tx) => insertRow(TABLES.transactions, txToRow(tx, userId)).then(noteResult));
+  };
+  const deleteTransaction = (id) => {
+    setTxs((prev) => prev.filter((t) => t.id !== id));
+    deleteRow(TABLES.transactions, id).then(noteResult);
+  };
   const duplicateTransaction = (tx) => addTransactions([{ ...tx, id: generateId(), date: todayISO(), installmentGroupId: undefined, installmentIndex: undefined, installmentTotal: undefined, recurringId: undefined }]);
 
-  const addRule = (rule) => setRules((prev) => { const next = [...prev, rule]; persist(STORE_KEYS.rules, next); return next; });
+  const addRule = (rule) => {
+    setRules((prev) => [...prev, rule]);
+    insertRow(TABLES.rules, ruleToRow(rule, userId)).then(noteResult);
+  };
 
-  const saveBudget = (budget) => setBudgets((prev) => {
-    const exists = prev.some((b) => b.id === budget.id);
-    const next = exists ? prev.map((b) => (b.id === budget.id ? budget : b)) : [...prev, budget];
-    persist(STORE_KEYS.budgets, next);
-    return next;
-  });
-  const deleteBudget = (id) => setBudgets((prev) => { const next = prev.filter((b) => b.id !== id); persist(STORE_KEYS.budgets, next); return next; });
+  const saveBudget = (budget) => {
+    const exists = budgets.some((b) => b.id === budget.id);
+    setBudgets((prev) => (exists ? prev.map((b) => (b.id === budget.id ? budget : b)) : [...prev, budget]));
+    const row = budgetToRow(budget, userId);
+    (exists ? updateRow(TABLES.budgets, budget.id, row) : insertRow(TABLES.budgets, row)).then(noteResult);
+  };
+  const deleteBudget = (id) => {
+    setBudgets((prev) => prev.filter((b) => b.id !== id));
+    deleteRow(TABLES.budgets, id).then(noteResult);
+  };
 
-  const saveGoal = (goal) => setGoals((prev) => {
-    const exists = prev.some((g) => g.id === goal.id);
-    const next = exists ? prev.map((g) => (g.id === goal.id ? goal : g)) : [...prev, goal];
-    persist(STORE_KEYS.goals, next);
-    return next;
-  });
-  const deleteGoal = (id) => setGoals((prev) => { const next = prev.filter((g) => g.id !== id); persist(STORE_KEYS.goals, next); return next; });
-  const contributeGoal = (id, amount) => setGoals((prev) => {
-    const next = prev.map((g) => (g.id === id ? { ...g, saved: Math.max(0, g.saved + amount) } : g));
-    persist(STORE_KEYS.goals, next);
-    return next;
-  });
+  const saveGoal = (goal) => {
+    const exists = goals.some((g) => g.id === goal.id);
+    setGoals((prev) => (exists ? prev.map((g) => (g.id === goal.id ? goal : g)) : [...prev, goal]));
+    const row = goalToRow(goal, userId);
+    (exists ? updateRow(TABLES.goals, goal.id, row) : insertRow(TABLES.goals, row)).then(noteResult);
+  };
+  const deleteGoal = (id) => {
+    setGoals((prev) => prev.filter((g) => g.id !== id));
+    deleteRow(TABLES.goals, id).then(noteResult);
+  };
+  const contributeGoal = (id, amount) => {
+    const goal = goals.find((g) => g.id === id);
+    if (!goal) return;
+    const newSaved = Math.max(0, goal.saved + amount);
+    setGoals((prev) => prev.map((g) => (g.id === id ? { ...g, saved: newSaved } : g)));
+    updateRow(TABLES.goals, id, { saved: newSaved }).then(noteResult);
+  };
 
   return {
     ready, settings, patchSettings, txs, budgets, goals, rules, saveError,
+    migration, importLegacyData, dismissMigration,
     addTransactions, deleteTransaction, duplicateTransaction, addRule,
     saveBudget, deleteBudget, saveGoal, deleteGoal, contributeGoal,
   };
@@ -1091,8 +1200,7 @@ function ToggleRow({ label, sub, checked, onChange }) {
 
 function ProfileModal({ open, onClose, profile, onSave }) {
   const [name, setName] = useState(profile.name);
-  const [email, setEmail] = useState(profile.email);
-  useEffect(() => { if (open) { setName(profile.name); setEmail(profile.email); } }, [open, profile]);
+  useEffect(() => { if (open) setName(profile.name); }, [open, profile]);
   if (!open) return null;
   const canSave = name.trim().length > 0;
   return (
@@ -1103,14 +1211,14 @@ function ProfileModal({ open, onClose, profile, onSave }) {
       <label className="mb-1 block text-[12px] font-medium" style={{ color: "var(--text2)" }}>Nome</label>
       <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Seu nome"
         className="mb-4 w-full rounded-xl border px-3.5 py-3 text-[14px] outline-none transition-colors duration-150 focus:border-[var(--primary)]" style={{ borderColor: "var(--border)", background: "var(--bg)", color: "var(--text)" }} />
-      <label className="mb-1 block text-[12px] font-medium" style={{ color: "var(--text2)" }}>E-mail</label>
-      <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="voce@email.com"
-        className="mb-5 w-full rounded-xl border px-3.5 py-3 text-[14px] outline-none transition-colors duration-150 focus:border-[var(--primary)]" style={{ borderColor: "var(--border)", background: "var(--bg)", color: "var(--text)" }} />
-      <button disabled={!canSave} onClick={() => canSave && onSave({ name: name.trim(), email: email.trim() })}
+      <label className="mb-1 block text-[12px] font-medium" style={{ color: "var(--text2)" }}>E-mail da conta</label>
+      <input value={profile.email} disabled readOnly
+        className="mb-5 w-full cursor-not-allowed rounded-xl border px-3.5 py-3 text-[14px] outline-none" style={{ borderColor: "var(--border)", background: "var(--bg)", color: "var(--text2)" }} />
+      <button disabled={!canSave} onClick={() => canSave && onSave({ name: name.trim() })}
         className="w-full rounded-xl py-3.5 text-[15px] font-semibold text-white transition-all duration-150 disabled:opacity-40" style={{ background: "var(--primary)" }}>
         Salvar
       </button>
-      <p className="mt-3 text-center text-[11.5px]" style={{ color: "var(--text2)" }}>Sem login neste app — esses dados ficam salvos só neste aparelho.</p>
+      <p className="mt-3 text-center text-[11.5px]" style={{ color: "var(--text2)" }}>O e-mail é o mesmo usado para entrar na conta e não pode ser alterado por aqui.</p>
     </ModalShell>
   );
 }
@@ -1365,7 +1473,7 @@ function ConfigRow({ Icon, label, sub, danger, onClick, right, disabled }) {
   );
 }
 
-function ConfigScreen({ dark, setDark, onReplayOnboarding, profile, onOpenProfile, notifications, onOpenNotifications }) {
+function ConfigScreen({ dark, setDark, onReplayOnboarding, profile, onOpenProfile, notifications, onOpenNotifications, onSignOut }) {
   const notifStatus = notifications.budgetAlerts || notifications.insightAlerts ? "Ativadas" : "Desativadas";
   return (
     <div className="animate-[fadeSlideIn_.25s_ease] space-y-5">
@@ -1389,17 +1497,17 @@ function ConfigScreen({ dark, setDark, onReplayOnboarding, profile, onOpenProfil
       </Card>
 
       <Card pad="p-2">
-        <ConfigRow Icon={Cloud} label="Sincronização em nuvem" sub="Em breve — seus dados ficam só neste aparelho" disabled right={<Tag tone="text2">Em breve</Tag>} />
+        <ConfigRow Icon={Cloud} label="Sincronização em nuvem" sub="Seus dados ficam salvos na sua conta e disponíveis em qualquer aparelho" right={<Tag tone="success"><Check size={10} />Ativa</Tag>} />
         <ConfigRow Icon={Wand2} label="Rever apresentação inicial" onClick={onReplayOnboarding} />
         <ConfigRow Icon={HelpCircle} label="Central de ajuda" disabled right={<Tag tone="text2">Em breve</Tag>} />
       </Card>
 
       <Card pad="p-2">
         <ConfigRow Icon={User} label="Editar perfil" onClick={onOpenProfile} />
-        <ConfigRow Icon={LogOut} label="Sair da conta" danger disabled right={<Tag tone="text2">Em breve</Tag>} />
+        <ConfigRow Icon={LogOut} label="Sair da conta" danger onClick={onSignOut} />
       </Card>
 
-      <p className="pb-2 pt-1 text-center text-[12px]" style={{ color: "var(--text2)" }}>Atlas · versão 1.2.0 · dados salvos localmente neste dispositivo</p>
+      <p className="pb-2 pt-1 text-center text-[12px]" style={{ color: "var(--text2)" }}>Atlas · versão 1.3.0 · dados sincronizados com a sua conta</p>
     </div>
   );
 }
@@ -1487,9 +1595,9 @@ function ConfirmDialog({ state, onCancel }) {
         <button
           onClick={() => { state.onConfirm(); onCancel(); }}
           className="flex-1 rounded-xl py-3 text-[14px] font-semibold text-white transition-transform duration-150 active:scale-[.98]"
-          style={{ background: "var(--danger)" }}
+          style={{ background: state.tone === "primary" ? "var(--primary)" : "var(--danger)" }}
         >
-          Excluir
+          {state.confirmLabel || "Excluir"}
         </button>
       </div>
     </ModalShell>
@@ -1665,7 +1773,7 @@ const ONBOARDING_SLIDES = [
   { mark: true, title: "Bem-vinda ao Atlas", text: "Seu dinheiro. Suas decisões. Seu futuro. Organize receitas e despesas com clareza, sem planilhas e sem complicação." },
   { Icon: Target, title: "Orçamentos e metas", text: "Defina limites por categoria e junte dinheiro para o que importa, acompanhando o progresso." },
   { Icon: PlusCircle, title: "Lançamentos em segundos", text: "Toque no botão “+”, preencha o essencial e pronto — leva menos de 15 segundos." },
-  { nameStep: true, title: "Como podemos te chamar?", text: "Usamos seu nome só para personalizar a saudação — fica salvo neste aparelho." },
+  { nameStep: true, title: "Como podemos te chamar?", text: "Usamos seu nome só para personalizar a saudação — fica salvo na sua conta." },
 ];
 
 function Onboarding({ open, initialName, onFinish }) {
@@ -1814,13 +1922,167 @@ function Header({ dark, setDark, title, onSearch, onOpenNotifications, hasAlerts
 }
 
 /* ============================================================================
+   CAMADA 9b — AUTENTICAÇÃO (telas)
+   Login é obrigatório — não existe mais modo convidado. Estas telas
+   aparecem antes de qualquer conteúdo do app.
+   ========================================================================== */
+
+function SupabaseSetupNeeded() {
+  return (
+    <div className="flex min-h-screen flex-col items-center justify-center gap-4 px-8 text-center" style={{ background: "#0F172A" }}>
+      <AtlasMark size={64} radius={18} />
+      <h1 className="text-[20px] font-bold text-white">Configuração do Supabase pendente</h1>
+      <p className="max-w-sm text-[14px] leading-relaxed" style={{ color: "#94A3B8" }}>
+        Defina <code>VITE_SUPABASE_URL</code> e <code>VITE_SUPABASE_ANON_KEY</code> no arquivo <code>.env</code> (veja <code>.env.example</code> e <code>docs/SUPABASE_MIGRATION.md</code>) para o Atlas conseguir se conectar ao banco de dados.
+      </p>
+    </div>
+  );
+}
+
+function SplashScreen() {
+  return (
+    <div className="flex min-h-screen flex-col items-center justify-center gap-5" style={{ background: "#0F172A" }}>
+      <AtlasMark size={64} radius={18} />
+      <Loader2 size={20} className="animate-spin" style={{ color: "#94A3B8" }} />
+    </div>
+  );
+}
+
+function translateAuthError(msg) {
+  const map = {
+    "Invalid login credentials": "E-mail ou senha incorretos.",
+    "User already registered": "Este e-mail já tem uma conta — tente entrar.",
+    "Email not confirmed": "Confirme seu e-mail antes de entrar (veja sua caixa de entrada).",
+    "Password should be at least 6 characters": "A senha precisa ter pelo menos 6 caracteres.",
+  };
+  return map[msg] || msg || "Não foi possível concluir. Tente novamente.";
+}
+
+function AuthScreen({ auth }) {
+  const [mode, setMode] = useState("login");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [signupDone, setSignupDone] = useState(false);
+
+  const submit = async (e) => {
+    e.preventDefault();
+    setError(""); setLoading(true);
+    const fn = mode === "login" ? auth.signIn : auth.signUp;
+    const errMsg = await fn(email.trim(), password);
+    setLoading(false);
+    if (errMsg) { setError(translateAuthError(errMsg)); return; }
+    if (mode === "signup") setSignupDone(true);
+  };
+
+  if (signupDone) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-4 px-8 text-center" style={{ background: "#F8FAFC" }}>
+        <IconBadge Icon={Check} tone="success" size={56} />
+        <h1 className="text-[20px] font-bold" style={{ color: "#0F172A" }}>Quase lá</h1>
+        <p className="max-w-xs text-[14px] leading-relaxed" style={{ color: "#64748B" }}>
+          Enviamos um e-mail de confirmação para <strong>{email}</strong>. Confirme para poder entrar.
+        </p>
+        <button onClick={() => { setSignupDone(false); setMode("login"); setPassword(""); }} className="text-[13px] font-semibold" style={{ color: "#2563EB" }}>
+          Voltar para o login
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex min-h-screen flex-col items-center justify-center px-6 py-12" style={{ background: "#F8FAFC" }}>
+      <div className="mb-8 flex flex-col items-center gap-3">
+        <AtlasMark size={64} radius={18} />
+        <div className="text-center">
+          <h1 className="text-[22px] font-bold" style={{ color: "#0F172A" }}>Atlas</h1>
+          <p className="text-[13px]" style={{ color: "#64748B" }}>Seu dinheiro. Suas decisões. Seu futuro.</p>
+        </div>
+      </div>
+
+      <form onSubmit={submit} className="w-full max-w-sm">
+        <div className="mb-5 flex rounded-xl p-1" style={{ background: "#F1F5F9" }}>
+          {[{ id: "login", label: "Entrar" }, { id: "signup", label: "Criar conta" }].map((opt) => (
+            <button
+              key={opt.id} type="button" onClick={() => { setMode(opt.id); setError(""); }}
+              className="flex-1 rounded-lg py-2 text-[13px] font-semibold transition-all duration-200"
+              style={{ background: mode === opt.id ? "#FFFFFF" : "transparent", color: mode === opt.id ? "#2563EB" : "#64748B", boxShadow: mode === opt.id ? "0 1px 3px rgba(15,23,42,0.08)" : "none" }}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
+        <label className="mb-1 block text-[12px] font-medium" style={{ color: "#64748B" }}>E-mail</label>
+        <input
+          type="email" required autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)}
+          className="mb-4 w-full rounded-xl border px-3.5 py-3 text-[14px] outline-none transition-colors duration-150 focus:border-[#2563EB]"
+          style={{ borderColor: "#E2E8F0", background: "#FFFFFF", color: "#0F172A" }}
+        />
+
+        <label className="mb-1 block text-[12px] font-medium" style={{ color: "#64748B" }}>Senha</label>
+        <input
+          type="password" required minLength={6} autoComplete={mode === "login" ? "current-password" : "new-password"}
+          value={password} onChange={(e) => setPassword(e.target.value)}
+          className="mb-2 w-full rounded-xl border px-3.5 py-3 text-[14px] outline-none transition-colors duration-150 focus:border-[#2563EB]"
+          style={{ borderColor: "#E2E8F0", background: "#FFFFFF", color: "#0F172A" }}
+        />
+        {mode === "signup" && <p className="mb-4 text-[11.5px]" style={{ color: "#64748B" }}>Mínimo de 6 caracteres.</p>}
+
+        {error && <p className="mb-4 text-[12.5px]" style={{ color: "#EF4444" }}>{error}</p>}
+
+        <button
+          type="submit" disabled={loading}
+          className="flex w-full items-center justify-center gap-2 rounded-xl py-3.5 text-[15px] font-semibold text-white transition-transform duration-150 active:scale-[.98] disabled:opacity-60"
+          style={{ background: "#2563EB" }}
+        >
+          {loading ? <Loader2 size={18} className="animate-spin" /> : mode === "login" ? "Entrar" : "Criar conta"}
+        </button>
+      </form>
+
+      <p className="mt-8 max-w-xs text-center text-[11.5px] leading-relaxed" style={{ color: "#94A3B8" }}>
+        Seus dados ficam salvos na sua conta, protegidos por login — não existe mais modo convidado.
+      </p>
+    </div>
+  );
+}
+
+function ImportLegacyDataModal({ migration, onImport, onDismiss }) {
+  if (!migration.available) return null;
+  return (
+    <ModalShell onClose={onDismiss} title="Dados salvos neste navegador">
+      <p className="mb-5 text-[14px] leading-relaxed" style={{ color: "var(--text2)" }}>
+        Encontramos lançamentos salvos localmente neste navegador, de antes do login existir. Quer importar esses dados para a sua conta agora? Essa ação não pode ser desfeita.
+      </p>
+      <div className="flex gap-3">
+        <button onClick={onDismiss} disabled={migration.importing} className="flex-1 rounded-xl border py-3 text-[14px] font-semibold transition-colors duration-150 hover:bg-[var(--bg)] disabled:opacity-50" style={{ borderColor: "var(--border)", color: "var(--text)" }}>
+          Ignorar
+        </button>
+        <button onClick={onImport} disabled={migration.importing} className="flex flex-1 items-center justify-center gap-2 rounded-xl py-3 text-[14px] font-semibold text-white transition-transform duration-150 active:scale-[.98] disabled:opacity-70" style={{ background: "var(--primary)" }}>
+          {migration.importing ? <Loader2 size={16} className="animate-spin" /> : "Importar dados"}
+        </button>
+      </div>
+    </ModalShell>
+  );
+}
+
+/* ============================================================================
    CAMADA 10 — COMPOSIÇÃO (App)
    ========================================================================== */
 
 const TITLES = { receitas: "Receitas", despesas: "Despesas", relatorios: "Relatórios", config: "Ajustes" };
 
 export default function App() {
-  const store = useFinanceStore();
+  const auth = useSupabaseAuth();
+  if (!supabaseConfigured) return <SupabaseSetupNeeded />;
+  if (auth.session === undefined) return <SplashScreen />;
+  if (!auth.user) return <AuthScreen auth={auth} />;
+  return <AuthenticatedApp userId={auth.user.id} onSignOut={auth.signOut} />;
+}
+
+function AuthenticatedApp({ userId, onSignOut }) {
+  const store = useFinanceStore(userId);
   const [tab, setTab] = useState("dashboard");
   const [reportSubTab, setReportSubTab] = useState("geral");
   const [hidden, setHidden] = useState(false);
@@ -1830,13 +2092,13 @@ export default function App() {
   const [toast, setToast] = useState("");
   const [modals, setModals] = useState({ budget: false, goal: false });
   const [confirmState, setConfirmState] = useState(null);
-  const requestDelete = (title, message, onConfirm) => setConfirmState({ title, message, onConfirm });
+  const requestDelete = (title, message, onConfirm, opts = {}) => setConfirmState({ title, message, onConfirm, ...opts });
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [notificationsModalOpen, setNotificationsModalOpen] = useState(false);
   const notifiedRef = useRef(new Set());
 
   const anyOverlayOpen = modalOpen || searchOpen || profileModalOpen || notificationsModalOpen
-    || modals.budget || modals.goal || !!confirmState || (store.ready && !store.settings.onboardingSeen);
+    || modals.budget || modals.goal || !!confirmState || store.migration.available || (store.ready && !store.settings.onboardingSeen);
   useEffect(() => {
     document.body.style.overflow = anyOverlayOpen ? "hidden" : "";
     return () => { document.body.style.overflow = ""; };
@@ -1875,6 +2137,7 @@ export default function App() {
     () => { store.deleteGoal(g.id); showToast("Meta removida"); }
   );
   const handleContributeGoal = (id, amount) => { store.contributeGoal(id, amount); showToast("Valor adicionado à meta"); };
+  const handleSignOutRequest = () => requestDelete("Sair da conta", "Tem certeza que deseja sair? Você precisa entrar de novo para acessar seus dados.", onSignOut, { confirmLabel: "Sair", tone: "primary" });
 
   const handleSaveProfile = (profile) => { store.patchSettings({ profile }); setProfileModalOpen(false); showToast("Perfil atualizado"); };
   const handleSaveNotifications = (notifications) => { store.patchSettings({ notifications }); setNotificationsModalOpen(false); showToast("Preferências salvas"); };
@@ -1998,6 +2261,7 @@ export default function App() {
               onReplayOnboarding={() => store.patchSettings({ onboardingSeen: false })}
               profile={store.settings.profile} onOpenProfile={() => setProfileModalOpen(true)}
               notifications={store.settings.notifications} onOpenNotifications={() => setNotificationsModalOpen(true)}
+              onSignOut={handleSignOutRequest}
             />
           )}
         </main>
@@ -2009,6 +2273,11 @@ export default function App() {
       <ProfileModal open={profileModalOpen} onClose={() => setProfileModalOpen(false)} profile={store.settings.profile} onSave={handleSaveProfile} />
       <NotificationsModal open={notificationsModalOpen} onClose={() => setNotificationsModalOpen(false)} notifications={store.settings.notifications} onSave={handleSaveNotifications} onTest={handleTestNotification} />
       <ConfirmDialog state={confirmState} onCancel={() => setConfirmState(null)} />
+      <ImportLegacyDataModal
+        migration={store.migration}
+        onImport={async () => { await store.importLegacyData(); showToast("Dados importados com sucesso"); }}
+        onDismiss={store.dismissMigration}
+      />
       <Toast message={toast} />
     </div>
   );

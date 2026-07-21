@@ -6,14 +6,15 @@ App de controle financeiro pessoal em React + Vite: dashboard com insights locai
 
 ## Rodando localmente
 
-Pré-requisito: Node.js 18.18+ (recomendado 20 — veja `.nvmrc`).
+Pré-requisito: Node.js 18.18+ (recomendado 20 — veja `.nvmrc`) e um projeto Supabase configurado (veja "Autenticação e persistência de dados" abaixo — **obrigatório**, o app exige login).
 
 ```bash
+cp .env.example .env   # preencha VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY
 npm install
 npm run dev
 ```
 
-Abre em `http://localhost:5173`.
+Abre em `http://localhost:5173`. Sem as variáveis do Supabase preenchidas, o app mostra uma tela de configuração pendente em vez do login.
 
 ## Scripts disponíveis
 
@@ -70,25 +71,32 @@ atlas-app/
 | Camada | Papel | Pasta equivalente em um projeto multi-arquivo |
 |---|---|---|
 | 1. Domínio | Constantes, categorias, tema de cores | `src/domain/` |
-| 2. Persistência | Adapter único de leitura/escrita (`loadCollection`/`saveCollection`) | `src/lib/storage.js` |
+| 2. Persistência e autenticação | Cliente Supabase, conversores de dados, CRUD por tabela, sessão | `src/lib/supabase.js`, `src/hooks/useAuth.js` |
 | 3. Lógica de negócio | Funções puras: insights, parcelamento, recorrência, filtros, busca | `src/lib/finance.js` |
-| 4. Dados iniciais | Seed usado só no primeiro uso | `src/lib/seed.js` |
-| 5. Hook de estado | `useFinanceStore()` — repositório que a UI consome | `src/hooks/useFinanceStore.js` |
-| 6–9. UI | Componentes reutilizáveis, telas, modais, navegação | `src/components/`, `src/screens/` |
-| 10. Composição | `App` — monta tudo | `src/App.jsx` |
+| 4. Dados iniciais | Seed usado como valor padrão antes dos dados carregarem | `src/lib/seed.js` |
+| 5. Hook de estado | `useFinanceStore(userId)` — repositório que a UI consome | `src/hooks/useFinanceStore.js` |
+| 6–9. UI | Componentes reutilizáveis, telas, modais, navegação, telas de login | `src/components/`, `src/screens/` |
+| 10. Composição | `App` (gate de autenticação) + `AuthenticatedApp` (monta o app) | `src/App.jsx` |
 
-A UI nunca fala diretamente com o armazenamento — só conhece `useFinanceStore()`. Para adicionar login, sincronização em nuvem ou Open Finance no futuro, basta trocar a Camada 2 e ajustar o hook; nenhuma tela precisa mudar. O placeholder "Sincronização em nuvem — Em breve" já existe em Ajustes como ponto de extensão visível.
+A UI nunca fala diretamente com o banco — só conhece `useFinanceStore()` e `useSupabaseAuth()`. Trocar de provedor de backend no futuro exige mudar só a Camada 2; nenhuma tela precisa mudar.
 
-## Persistência de dados
+## Autenticação e persistência de dados
 
-Dois modos, escolhidos automaticamente:
+O Atlas exige login (e-mail e senha, via Supabase Auth) — não há mais modo convidado. Todos os dados (lançamentos, orçamentos, metas, regras recorrentes e perfil) ficam no Postgres do Supabase, associados à conta do usuário e protegidos por Row Level Security (cada pessoa só acessa os próprios dados).
 
-- **Dentro do Claude.ai (artifact)**: usa `window.storage`, oferecido pelo ambiente.
-- **Fora dele — inclusive em produção na Vercel**: cai automaticamente para `localStorage` do navegador. Essa foi a única adição feita ao código nesta rodada de infraestrutura (isolada na Camada 2, sem tocar em UI ou regras de negócio) — sem ela, o app publicado não guardaria nada entre uma visita e outra.
+**Configuração obrigatória** para rodar localmente:
+1. Crie um projeto em [supabase.com](https://supabase.com)
+2. Rode `supabase/schema.sql` no SQL Editor do projeto
+3. Copie a `Project URL` e a `anon public key` (Settings → API) para o seu `.env`:
+   ```
+   VITE_SUPABASE_URL=https://SEU-PROJETO.supabase.co
+   VITE_SUPABASE_ANON_KEY=sua-anon-key
+   ```
+4. Sem essas variáveis, o app mostra uma tela de "configuração pendente" em vez de travar.
 
-Coleções salvas: `settings`, `transactions`, `budgets`, `goals`, `recurring-rules`. Cada mutação persiste imediatamente.
+Detalhes completos (schema, políticas de segurança, decisões de produto, migração dos dados de quem usava a versão anterior) em [`docs/SUPABASE_MIGRATION.md`](docs/SUPABASE_MIGRATION.md).
 
-**Migração planejada para Supabase:** o plano completo (schema, autenticação, RLS, roteiro em fases) está em [`docs/SUPABASE_MIGRATION.md`](docs/SUPABASE_MIGRATION.md), com o SQL pronto em [`supabase/schema.sql`](supabase/schema.sql). Ainda não implementado no código — é a próxima etapa planejada.
+**Quem já usava a versão anterior (dados no `localStorage`):** ao criar conta/entrar pela primeira vez, o app detecta automaticamente dados salvos neste navegador e oferece importá-los para a conta nova, uma única vez.
 
 ## PWA (instalável)
 
@@ -129,11 +137,13 @@ O app usa `color-mix()` em CSS (Chrome/Edge 111+, Safari 16.4+, Firefox 113+). E
 
 ## Limitações conhecidas
 
-- Sem sync entre aparelhos até login/nuvem serem implementados (dados ficam no navegador de cada dispositivo).
-- Sem autenticação real — "Editar perfil" salva nome/e-mail localmente, mas não há senha nem conta de verdade.
-- "Próximos vencimentos" é calculado a partir das regras recorrentes cadastradas (não é mais uma lista de exemplo fixa) — só aparece algo ali depois que o usuário cria a primeira despesa recorrente.
+- Autenticação por e-mail/senha apenas — sem login social (Google) nem link mágico nesta versão.
+- Trocar o e-mail da conta não é possível pela tela de perfil (é o mesmo e-mail usado para entrar); precisaria de um fluxo próprio de confirmação, fora do escopo desta migração.
+- "Próximos vencimentos" é calculado a partir das regras recorrentes cadastradas — só aparece algo ali depois que o usuário cria a primeira despesa recorrente.
 - Não há `package-lock.json` neste pacote: ele é gerado automaticamente no primeiro `npm install` e deve ser commitado no repositório para builds reprodutíveis na Vercel.
+- Sem sincronização em tempo real entre abas/aparelhos abertos simultaneamente (Supabase Realtime não está habilitado ainda — ver `docs/SUPABASE_MIGRATION.md`, Fase 4).
 
 ## Primeiro acesso
 
-O app não vem mais com dados fictícios pré-carregados. Um usuário novo (sem nome definido no onboarding) começa com tudo zerado — nenhuma transação, orçamento, meta ou regra recorrente. Ao concluir o onboarding (etapa final pede o nome), o app fica pronto para uso real, sem nenhum dado de demonstração para limpar manualmente.
+Login é obrigatório desde a primeira tela — não há mais modo convidado. Uma conta nova começa com tudo zerado (nenhuma transação, orçamento, meta ou regra recorrente); a etapa final do onboarding pede o nome. Quem já tinha dados salvos no navegador de uma versão anterior do app recebe, no primeiro login, a opção de importar esses dados para a conta.
+

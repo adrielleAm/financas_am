@@ -116,20 +116,17 @@ precisamos de um caminho para essas pessoas não perderem nada:
 Isso é um recurso único (roda uma vez por navegador), não uma sincronização
 permanente entre os dois sistemas.
 
-## 6. Decisões de produto pendentes (preciso da sua confirmação antes da implementação)
+## 6. Decisões de produto — confirmadas
 
-1. **Login vira obrigatório, ou o app continua funcionando sem conta
-   (modo convidado, como hoje) e o login é oferecido como opção para
-   sincronizar?**
-   Recomendo manter o modo convidado — reduz fricção para quem só quer
-   experimentar, e é consistente com o app atual. O login pode aparecer como
-   um convite ("Criar conta para sincronizar entre aparelhos"), não como
-   barreira de entrada.
-2. **Qual método de autenticação primeiro:** e-mail+senha, link mágico ou
-   Google? (recomendação na seção 4)
-3. **O que fazer com o modo convidado depois que o Supabase existir:**
-   mantém localStorage como opção permanente para quem não quer criar conta,
-   ou remove e exige conta depois de um período de transição?
+1. **Login obrigatório.** Não existe mais modo convidado — o app exige conta
+   para qualquer uso, desde a primeira tela.
+2. **Autenticação por e-mail e senha.** Sem link mágico e sem login social
+   nesta primeira versão (podem entrar como evolução futura, sem quebrar
+   nada do que for implementado agora).
+3. **Sem modo convidado, também no futuro.** Quem já usava o app sem conta
+   (dados no `localStorage`) é levado à tela de cadastro/login na próxima
+   visita; ao entrar pela primeira vez, o app oferece importar os dados que
+   encontrar neste navegador para a conta recém-criada (seção 5).
 
 ## 7. Mudanças necessárias no código (próxima etapa, não feita ainda)
 
