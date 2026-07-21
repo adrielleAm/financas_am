@@ -88,6 +88,8 @@ Dois modos, escolhidos automaticamente:
 
 Coleções salvas: `settings`, `transactions`, `budgets`, `goals`, `recurring-rules`. Cada mutação persiste imediatamente.
 
+**Migração planejada para Supabase:** o plano completo (schema, autenticação, RLS, roteiro em fases) está em [`docs/SUPABASE_MIGRATION.md`](docs/SUPABASE_MIGRATION.md), com o SQL pronto em [`supabase/schema.sql`](supabase/schema.sql). Ainda não implementado no código — é a próxima etapa planejada.
+
 ## PWA (instalável)
 
 Configurado via `vite-plugin-pwa` em `vite.config.js`:
@@ -114,7 +116,7 @@ O app usa `color-mix()` em CSS (Chrome/Edge 111+, Safari 16.4+, Firefox 113+). E
 - **Dashboard inteligente**: insights locais (sem IA externa), comparando o mês atual com o anterior por categoria, mais alerta de economia alta ou despesas ultrapassando receita.
 - **Orçamentos por categoria**: limite mensal com barra de progresso (verde/amarelo/vermelho).
 - **Metas financeiras**: valor-alvo, aportes manuais, prazo opcional.
-- **Lançamento rápido**: botão flutuante, formulário enxuto, leva poucos segundos.
+- **Lançamento rápido**: botão "Adicionar" no cabeçalho (e nas telas de Receitas/Despesas), formulário enxuto, leva poucos segundos.
 - **Parcelamento**: gera N transações futuras automaticamente, uma por mês, com rótulo "i/N".
 - **Recorrência**: regras mensais que geram a transação sozinhas ao abrir o app em um novo mês (idempotente).
 - **Busca global e filtros rápidos**: Hoje / Esta semana / Este mês / Personalizado, mais busca por texto.
@@ -128,6 +130,10 @@ O app usa `color-mix()` em CSS (Chrome/Edge 111+, Safari 16.4+, Firefox 113+). E
 ## Limitações conhecidas
 
 - Sem sync entre aparelhos até login/nuvem serem implementados (dados ficam no navegador de cada dispositivo).
-- "Próximos vencimentos" no dashboard é uma lista estática de exemplo, não gerada a partir de contas reais.
-- Sem autenticação — o perfil exibido é fixo.
+- Sem autenticação real — "Editar perfil" salva nome/e-mail localmente, mas não há senha nem conta de verdade.
+- "Próximos vencimentos" é calculado a partir das regras recorrentes cadastradas (não é mais uma lista de exemplo fixa) — só aparece algo ali depois que o usuário cria a primeira despesa recorrente.
 - Não há `package-lock.json` neste pacote: ele é gerado automaticamente no primeiro `npm install` e deve ser commitado no repositório para builds reprodutíveis na Vercel.
+
+## Primeiro acesso
+
+O app não vem mais com dados fictícios pré-carregados. Um usuário novo (sem nome definido no onboarding) começa com tudo zerado — nenhuma transação, orçamento, meta ou regra recorrente. Ao concluir o onboarding (etapa final pede o nome), o app fica pronto para uso real, sem nenhum dado de demonstração para limpar manualmente.

@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef, createContext, useContext } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import {
   LayoutDashboard, ArrowDownCircle, ArrowUpCircle, BarChart3, Settings,
   Plus, Moon, Sun, Eye, EyeOff, TrendingUp, TrendingDown, PiggyBank,
@@ -6,7 +6,7 @@ import {
   ChevronRight, ChevronLeft, Home as HomeIcon, Trash2, User, ShieldCheck,
   CreditCard, Palette, HelpCircle, LogOut, Search, Sparkles,
   AlertTriangle, Repeat, Layers, Target, Copy, CalendarRange, Cloud,
-  Compass, PlusCircle, Inbox, ListFilter, Wand2,
+  Compass, PlusCircle, Inbox, Wand2,
 } from "lucide-react";
 import {
   ResponsiveContainer, PieChart, Pie, Cell, LineChart, Line, XAxis, YAxis,
@@ -60,12 +60,42 @@ const NAV = [
 const fmt = (v) => (v ?? 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 const fmtShort = (v) => new Intl.NumberFormat("pt-BR", { notation: "compact", maximumFractionDigits: 1 }).format(v || 0);
 const pad2 = (n) => String(n).padStart(2, "0");
-const todayISO = () => new Date().toISOString().slice(0, 10);
+/** Gera um id único de verdade — Date.now() sozinho pode colidir se duas
+    ações ocorrerem no mesmo milissegundo. Usa crypto.randomUUID() quando
+    disponível (todo navegador moderno) e cai para um fallback com
+    componente aleatório caso contrário. */
+function generateId(prefix) {
+  const unique = (typeof crypto !== "undefined" && crypto.randomUUID)
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  return prefix ? `${prefix}-${unique}` : unique;
+}
+// Corrigido: toISOString() usa UTC e "adianta" a data à noite em fusos
+// negativos (ex.: Brasil). Aqui usamos os componentes locais da data.
+const todayISO = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+};
 const fmtDate = (iso) => new Date(iso + "T00:00:00").toLocaleDateString("pt-BR", { day: "2-digit", month: "short" });
 function initials(name) {
   const parts = (name || "").trim().split(/\s+/).filter(Boolean);
   if (!parts.length) return "?";
   return (parts[0][0] + (parts.length > 1 ? parts[parts.length - 1][0] : "")).toUpperCase();
+}
+function greetingForHour(date = new Date()) {
+  const h = date.getHours();
+  if (h < 12) return "Bom dia,";
+  if (h < 18) return "Boa tarde,";
+  return "Boa noite,";
+}
+/** Sanitiza digitação/colagem em campos de valor: mantém só dígitos e a
+    PRIMEIRA vírgula (evita "12,34,56" virar NaN sem nenhuma explicação
+    visível — comum ao colar um número já formatado). */
+function sanitizeAmountInput(raw) {
+  const cleaned = raw.replace(/[^0-9,]/g, "");
+  const firstComma = cleaned.indexOf(",");
+  if (firstComma === -1) return cleaned;
+  return cleaned.slice(0, firstComma + 1) + cleaned.slice(firstComma + 1).replace(/,/g, "");
 }
 
 /* ---- Notificações — adapter leve sobre a Notification API do navegador ----
@@ -139,18 +169,22 @@ async function saveCollection(key, value) {
   if (hasArtifactStorage()) {
     try {
       await window.storage.set(key, JSON.stringify(value), false);
+      return true;
     } catch (e) {
       console.error("Falha ao salvar", key, e);
+      return false;
     }
-    return;
   }
   if (hasLocalStorage()) {
     try {
       window.localStorage.setItem(LOCAL_PREFIX + key, JSON.stringify(value));
+      return true;
     } catch (e) {
       console.error("Falha ao salvar", key, e);
+      return false;
     }
   }
+  return false;
 }
 
 /* ============================================================================
@@ -189,19 +223,33 @@ function sumByCategory(txs) {
   return out;
 }
 
+/** Ordena por data decrescente (mais recente primeiro). Sort é estável em
+    engines modernas, então lançamentos do mesmo dia mantêm a ordem relativa
+    em que foram inseridos (o mais novo adicionado primeiro). */
+function sortByDateDesc(txs) {
+  return [...txs].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+}
+
 function generateInstallments(base, count) {
-  const groupId = `inst-${Date.now()}`;
-  return Array.from({ length: count }, (_, i) => ({
-    id: Date.now() + i,
-    type: "despesa",
-    category: base.category,
-    desc: base.desc,
-    amount: Math.round((base.amount / count) * 100) / 100,
-    date: i === 0 ? base.date : addMonths(base.date, i),
-    installmentGroupId: groupId,
-    installmentIndex: i + 1,
-    installmentTotal: count,
-  }));
+  const groupId = generateId("inst");
+  const perInstallment = Math.round((base.amount / count) * 100) / 100;
+  // A última parcela absorve o resíduo do arredondamento, para a soma das
+  // parcelas sempre bater com o valor total da compra (até o centavo).
+  const roundingRemainder = Math.round((base.amount - perInstallment * count) * 100) / 100;
+  return Array.from({ length: count }, (_, i) => {
+    const isLast = i === count - 1;
+    return {
+      id: generateId(),
+      type: "despesa",
+      category: base.category,
+      desc: base.desc,
+      amount: isLast ? Math.round((perInstallment + roundingRemainder) * 100) / 100 : perInstallment,
+      date: i === 0 ? base.date : addMonths(base.date, i),
+      installmentGroupId: groupId,
+      installmentIndex: i + 1,
+      installmentTotal: count,
+    };
+  });
 }
 
 /** Gera as ocorrências de regras recorrentes que ainda não existem até o mês atual. Idempotente. */
@@ -216,7 +264,7 @@ function generateRecurringOccurrences(rules, today = new Date()) {
       const lastDay = new Date(y, m, 0).getDate();
       const day = Math.min(rule.dayOfMonth, lastDay);
       newTxs.push({
-        id: Date.now() + Math.random(),
+        id: generateId(),
         type: rule.type, category: rule.category, desc: rule.desc, amount: rule.amount,
         date: `${y}-${pad2(m)}-${pad2(day)}`, recurringId: rule.id,
       });
@@ -272,6 +320,28 @@ function computeBudgetProgress(budgets, txs, today = new Date()) {
   });
 }
 
+/** Próximos vencimentos reais, a partir das regras recorrentes de despesa
+    cadastradas (não é mais uma lista de exemplo fixa). */
+function computeUpcoming(rules, today = new Date(), horizonDays = 15) {
+  const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  return rules
+    .filter((r) => r.active && r.type === "despesa")
+    .map((r) => {
+      const lastDayThisMonth = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
+      const dayThisMonth = Math.min(r.dayOfMonth, lastDayThisMonth);
+      let due = new Date(today.getFullYear(), today.getMonth(), dayThisMonth);
+      if (due < startOfToday) {
+        const lastDayNextMonth = new Date(today.getFullYear(), today.getMonth() + 2, 0).getDate();
+        due = new Date(today.getFullYear(), today.getMonth() + 1, Math.min(r.dayOfMonth, lastDayNextMonth));
+      }
+      return { id: r.id, name: r.desc, amount: r.amount, category: r.category, dueDate: due };
+    })
+    .filter((u) => (u.dueDate - startOfToday) / 86400000 <= horizonDays)
+    .sort((a, b) => a.dueDate - b.dueDate)
+    .slice(0, 5)
+    .map((u) => ({ ...u, due: u.dueDate.toLocaleDateString("pt-BR", { day: "2-digit", month: "short" }) }));
+}
+
 function isInRange(dateStr, range, customFrom, customTo, today = new Date()) {
   const d = new Date(dateStr + "T00:00:00");
   if (range === "today") return dateStr === todayISO();
@@ -312,6 +382,10 @@ function runSelfTests() {
   assert("generateInstallments soma o valor total", Math.round(inst.reduce((s, t) => s + t.amount, 0)) === 1200);
   assert("generateInstallments numera parcelas", inst[2].installmentIndex === 3 && inst[2].installmentTotal === 3);
 
+  const instOdd = generateInstallments({ category: "lazer", desc: "Compra", amount: 100, date: "2026-07-01" }, 3);
+  const instOddSum = Math.round(instOdd.reduce((s, t) => s + t.amount, 0) * 100) / 100;
+  assert("generateInstallments soma exata mesmo com divisão não exata (100/3)", instOddSum === 100);
+
   const rules = [{ id: "r1", type: "despesa", category: "moradia", desc: "Aluguel", amount: 1800, dayOfMonth: 5, lastGenerated: "2026-05", active: true }];
   const { newTxs } = generateRecurringOccurrences(rules, new Date(2026, 6, 17));
   assert("generateRecurringOccurrences preenche meses faltantes", newTxs.length === 2);
@@ -333,45 +407,17 @@ function runSelfTests() {
    CAMADA 4 — DADOS INICIAIS (seed usado apenas no primeiro uso do app)
    ========================================================================== */
 
-const SEED_TX = [
-  { id: 1, type: "despesa", category: "moradia", desc: "Aluguel", amount: 1800, date: "2026-07-05", recurringId: "rule-aluguel" },
-  { id: 2, type: "receita", category: "outros", desc: "Salário", amount: 6800, date: "2026-07-05", recurringId: "rule-salario" },
-  { id: 3, type: "despesa", category: "alimentacao", desc: "Supermercado", amount: 412.3, date: "2026-07-08" },
-  { id: 4, type: "despesa", category: "transporte", desc: "Combustível", amount: 220, date: "2026-07-09" },
-  { id: 5, type: "receita", category: "outros", desc: "Freelance design", amount: 1400, date: "2026-07-10" },
-  { id: 6, type: "despesa", category: "lazer", desc: "Cinema", amount: 68, date: "2026-07-11" },
-  { id: 7, type: "despesa", category: "saude", desc: "Farmácia", amount: 95.5, date: "2026-07-12" },
-  { id: 8, type: "despesa", category: "alimentacao", desc: "Restaurante", amount: 156, date: "2026-07-13" },
-  { id: 9, type: "despesa", category: "outros", desc: "Assinatura streaming", amount: 44.9, date: "2026-07-14" },
-  { id: 10, type: "receita", category: "outros", desc: "Reembolso", amount: 180, date: "2026-07-15" },
-  { id: 11, type: "despesa", category: "transporte", desc: "Uber", amount: 32.5, date: "2026-07-16" },
-  { id: 12, type: "despesa", category: "moradia", desc: "Conta de luz", amount: 210, date: "2026-07-16" },
-  { id: 13, type: "despesa", category: "lazer", desc: "Notebook (1/6)", amount: 583.33, date: "2026-07-02", installmentGroupId: "inst-seed", installmentIndex: 1, installmentTotal: 6 },
-  { id: 101, type: "despesa", category: "alimentacao", desc: "Supermercado", amount: 320, date: "2026-06-10" },
-  { id: 102, type: "despesa", category: "transporte", desc: "Combustível", amount: 260, date: "2026-06-12" },
-  { id: 103, type: "receita", category: "outros", desc: "Salário", amount: 6800, date: "2026-06-05", recurringId: "rule-salario" },
-  { id: 104, type: "despesa", category: "moradia", desc: "Aluguel", amount: 1800, date: "2026-06-05", recurringId: "rule-aluguel" },
-  { id: 105, type: "despesa", category: "lazer", desc: "Show", amount: 180, date: "2026-06-18" },
-];
-
-const SEED_BUDGETS = [
-  { id: "b1", category: "alimentacao", limit: 800 },
-  { id: "b2", category: "transporte", limit: 400 },
-];
-
-const SEED_GOALS = [
-  { id: "g1", name: "Viagem para o Nordeste", target: 10000, saved: 3200, deadline: "2026-12-01" },
-];
-
-const SEED_RULES = [
-  { id: "rule-salario", type: "receita", category: "outros", desc: "Salário", amount: 6800, dayOfMonth: 5, lastGenerated: "2026-07", active: true },
-  { id: "rule-aluguel", type: "despesa", category: "moradia", desc: "Aluguel", amount: 1800, dayOfMonth: 5, lastGenerated: "2026-07", active: true },
-];
+// Usuário novo (sem nome definido no onboarding) sempre começa com o app
+// zerado — nenhuma transação, orçamento, meta ou regra fictícia.
+const SEED_TX = [];
+const SEED_BUDGETS = [];
+const SEED_GOALS = [];
+const SEED_RULES = [];
 
 const SEED_SETTINGS = {
   dark: false,
   onboardingSeen: false,
-  profile: { name: "Maria Fernandes", email: "maria.fernandes@email.com" },
+  profile: { name: "", email: "" },
   notifications: { budgetAlerts: true, insightAlerts: false },
 };
 
@@ -389,6 +435,15 @@ function useFinanceStore() {
   const [budgets, setBudgets] = useState([]);
   const [goals, setGoals] = useState([]);
   const [rules, setRules] = useState([]);
+  const [saveError, setSaveError] = useState(0);
+
+  // Ponto único de escrita: se saveCollection falhar (armazenamento cheio,
+  // modo privado bloqueando localStorage etc.), incrementa saveError — o
+  // App observa essa mudança e avisa o usuário com um toast, em vez de a
+  // falha ficar só no console.
+  const persist = (key, value) => {
+    saveCollection(key, value).then((ok) => { if (!ok) setSaveError((n) => n + 1); });
+  };
 
   useEffect(() => {
     (async () => {
@@ -410,43 +465,43 @@ function useFinanceStore() {
       const { newTxs, updatedRules } = generateRecurringOccurrences(r, new Date());
       const mergedTxs = newTxs.length ? [...newTxs, ...t] : t;
       setSettings(mergedSettings); setTxs(mergedTxs); setBudgets(b); setGoals(g); setRules(updatedRules);
-      if (newTxs.length) { saveCollection(STORE_KEYS.transactions, mergedTxs); saveCollection(STORE_KEYS.rules, updatedRules); }
+      if (newTxs.length) { persist(STORE_KEYS.transactions, mergedTxs); persist(STORE_KEYS.rules, updatedRules); }
       setReady(true);
       if (!window.__financeTestsRan) { window.__financeTestsRan = true; runSelfTests(); }
     })();
   }, []);
 
-  const patchSettings = (patch) => setSettings((s) => { const next = { ...s, ...patch }; saveCollection(STORE_KEYS.settings, next); return next; });
+  const patchSettings = (patch) => setSettings((s) => { const next = { ...s, ...patch }; persist(STORE_KEYS.settings, next); return next; });
 
-  const addTransactions = (list) => setTxs((prev) => { const next = [...list, ...prev]; saveCollection(STORE_KEYS.transactions, next); return next; });
-  const deleteTransaction = (id) => setTxs((prev) => { const next = prev.filter((t) => t.id !== id); saveCollection(STORE_KEYS.transactions, next); return next; });
-  const duplicateTransaction = (tx) => addTransactions([{ ...tx, id: Date.now(), date: todayISO(), installmentGroupId: undefined, installmentIndex: undefined, installmentTotal: undefined, recurringId: undefined }]);
+  const addTransactions = (list) => setTxs((prev) => { const next = [...list, ...prev]; persist(STORE_KEYS.transactions, next); return next; });
+  const deleteTransaction = (id) => setTxs((prev) => { const next = prev.filter((t) => t.id !== id); persist(STORE_KEYS.transactions, next); return next; });
+  const duplicateTransaction = (tx) => addTransactions([{ ...tx, id: generateId(), date: todayISO(), installmentGroupId: undefined, installmentIndex: undefined, installmentTotal: undefined, recurringId: undefined }]);
 
-  const addRule = (rule) => setRules((prev) => { const next = [...prev, rule]; saveCollection(STORE_KEYS.rules, next); return next; });
+  const addRule = (rule) => setRules((prev) => { const next = [...prev, rule]; persist(STORE_KEYS.rules, next); return next; });
 
   const saveBudget = (budget) => setBudgets((prev) => {
     const exists = prev.some((b) => b.id === budget.id);
     const next = exists ? prev.map((b) => (b.id === budget.id ? budget : b)) : [...prev, budget];
-    saveCollection(STORE_KEYS.budgets, next);
+    persist(STORE_KEYS.budgets, next);
     return next;
   });
-  const deleteBudget = (id) => setBudgets((prev) => { const next = prev.filter((b) => b.id !== id); saveCollection(STORE_KEYS.budgets, next); return next; });
+  const deleteBudget = (id) => setBudgets((prev) => { const next = prev.filter((b) => b.id !== id); persist(STORE_KEYS.budgets, next); return next; });
 
   const saveGoal = (goal) => setGoals((prev) => {
     const exists = prev.some((g) => g.id === goal.id);
     const next = exists ? prev.map((g) => (g.id === goal.id ? goal : g)) : [...prev, goal];
-    saveCollection(STORE_KEYS.goals, next);
+    persist(STORE_KEYS.goals, next);
     return next;
   });
-  const deleteGoal = (id) => setGoals((prev) => { const next = prev.filter((g) => g.id !== id); saveCollection(STORE_KEYS.goals, next); return next; });
+  const deleteGoal = (id) => setGoals((prev) => { const next = prev.filter((g) => g.id !== id); persist(STORE_KEYS.goals, next); return next; });
   const contributeGoal = (id, amount) => setGoals((prev) => {
     const next = prev.map((g) => (g.id === id ? { ...g, saved: Math.max(0, g.saved + amount) } : g));
-    saveCollection(STORE_KEYS.goals, next);
+    persist(STORE_KEYS.goals, next);
     return next;
   });
 
   return {
-    ready, settings, patchSettings, txs, budgets, goals, rules,
+    ready, settings, patchSettings, txs, budgets, goals, rules, saveError,
     addTransactions, deleteTransaction, duplicateTransaction, addRule,
     saveBudget, deleteBudget, saveGoal, deleteGoal, contributeGoal,
   };
@@ -507,6 +562,22 @@ function Tag({ tone = "text2", children }) {
   );
 }
 
+/** Indicador compacto (só ícone) para marcar parcela/recorrência sem
+    disputar espaço com o título do lançamento — o detalhe em texto vai
+    na linha de baixo, e o title (tooltip) cobre acessibilidade no hover. */
+function MiniTag({ Icon, tone, title }) {
+  const colorVar = `var(--${tone})`;
+  return (
+    <span
+      title={title}
+      className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full"
+      style={{ color: colorVar, background: `color-mix(in srgb, ${colorVar} 18%, transparent)` }}
+    >
+      <Icon size={10} strokeWidth={2.5} />
+    </span>
+  );
+}
+
 function ProgressBar({ pct, tone }) {
   const clamped = Math.min(pct, 1);
   const finalTone = tone || (pct >= 1 ? "danger" : pct >= 0.8 ? "warning" : "success");
@@ -556,16 +627,19 @@ function TxRow({ tx, onDelete, onDuplicate }) {
   const cat = catById(tx.category);
   const Icon = cat.icon;
   const isIncome = tx.type === "receita";
+  const installmentLabel = tx.installmentTotal ? `Parcela ${tx.installmentIndex}/${tx.installmentTotal}` : null;
   return (
     <div className="group flex items-center gap-3 rounded-xl px-2 py-2.5 transition-colors duration-150 hover:bg-[var(--bg)]">
       <IconBadge Icon={Icon} tone={isIncome ? "success" : cat.color} size={40} />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5">
           <p className="truncate text-[15px] font-medium" style={{ color: "var(--text)" }}>{tx.desc}</p>
-          {tx.installmentTotal && <Tag tone="primary"><Layers size={10} />{tx.installmentIndex}/{tx.installmentTotal}</Tag>}
-          {tx.recurringId && <Tag tone="secondary"><Repeat size={10} />Recorrente</Tag>}
+          {tx.installmentTotal && <MiniTag Icon={Layers} tone="primary" title={installmentLabel} />}
+          {tx.recurringId && <MiniTag Icon={Repeat} tone="secondary" title="Recorrente" />}
         </div>
-        <p className="text-[13px]" style={{ color: "var(--text2)" }}>{cat.label} · {fmtDate(tx.date)}</p>
+        <p className="truncate text-[13px]" style={{ color: "var(--text2)" }}>
+          {cat.label} · {fmtDate(tx.date)}{installmentLabel ? ` · ${installmentLabel}` : ""}{tx.recurringId ? " · Recorrente" : ""}
+        </p>
       </div>
       <span className="text-[15px] font-semibold tabular-nums" style={{ color: isIncome ? "var(--success)" : "var(--text)" }}>
         {isIncome ? "+" : "−"} {fmt(tx.amount)}
@@ -577,7 +651,7 @@ function TxRow({ tx, onDelete, onDuplicate }) {
           </button>
         )}
         {onDelete && (
-          <button onClick={() => onDelete(tx.id)} aria-label={`Excluir ${tx.desc}`} className="rounded-lg p-1.5 hover:bg-[var(--danger)]/10">
+          <button onClick={() => onDelete(tx)} aria-label={`Excluir ${tx.desc}`} className="rounded-lg p-1.5 hover:bg-[var(--danger)]/10">
             <Trash2 size={14} style={{ color: "var(--danger)" }} />
           </button>
         )}
@@ -659,12 +733,12 @@ function BalanceCard({ hidden, onToggle, saldo, delta }) {
   );
 }
 
-function StatCard({ label, value, Icon, tone }) {
+function StatCard({ label, value, Icon, tone, valueTone }) {
   return (
     <Card pad="p-3.5">
       <IconBadge Icon={Icon} tone={tone} size={30} />
       <p className="mt-2.5 truncate text-[12px] font-medium leading-tight" style={{ color: "var(--text2)" }}>{label}</p>
-      <p className="mt-0.5 truncate text-[17px] font-semibold leading-tight tabular-nums" style={{ color: "var(--text)" }}>{value}</p>
+      <p className="mt-0.5 truncate text-[17px] font-semibold leading-tight tabular-nums" style={{ color: valueTone ? `var(--${valueTone})` : "var(--text)" }}>{value}</p>
     </Card>
   );
 }
@@ -803,46 +877,46 @@ function EvolutionChart({ data }) {
   );
 }
 
-function UpcomingCard() {
-  const UPCOMING = [
-    { id: 1, name: "Cartão de crédito", amount: 1240.9, due: "20 jul" },
-    { id: 2, name: "Internet", amount: 99.9, due: "22 jul" },
-    { id: 3, name: "Academia", amount: 89.9, due: "25 jul" },
-  ];
+function UpcomingCard({ items }) {
   return (
     <Card>
       <SectionHeader title="Próximos vencimentos" />
-      <div className="space-y-1">
-        {UPCOMING.map((u) => (
-          <div key={u.id} className="flex items-center gap-3 rounded-xl px-2 py-2.5 transition-colors duration-150 hover:bg-[var(--bg)]">
-            <IconBadge Icon={Calendar} tone="warning" size={38} />
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-[14px] font-medium" style={{ color: "var(--text)" }}>{u.name}</p>
-              <p className="text-[12px]" style={{ color: "var(--text2)" }}>Vence em {u.due}</p>
+      {items.length === 0 ? (
+        <EmptyState Icon={Calendar} title="Nenhum vencimento próximo" sub="Contas marcadas como recorrentes aparecem aqui automaticamente." />
+      ) : (
+        <div className="space-y-1">
+          {items.map((u) => (
+            <div key={u.id} className="flex items-center gap-3 rounded-xl px-2 py-2.5 transition-colors duration-150 hover:bg-[var(--bg)]">
+              <IconBadge Icon={Calendar} tone="warning" size={38} />
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[14px] font-medium" style={{ color: "var(--text)" }}>{u.name}</p>
+                <p className="text-[12px]" style={{ color: "var(--text2)" }}>Vence em {u.due}</p>
+              </div>
+              <span className="text-[14px] font-semibold tabular-nums" style={{ color: "var(--text)" }}>{fmt(u.amount)}</span>
             </div>
-            <span className="text-[14px] font-semibold tabular-nums" style={{ color: "var(--text)" }}>{fmt(u.amount)}</span>
-          </div>
-        ))}
-      </div>
+          ))}
+        </div>
+      )}
     </Card>
   );
 }
 
-function DashboardScreen({ loading, txs, hidden, setHidden, categoryData, evolutionData, insights, budgetProgress, goals, onGoTo }) {
+function DashboardScreen({ loading, txs, hidden, setHidden, categoryData, evolutionData, insights, budgetProgress, goals, upcoming, onGoTo }) {
   if (loading) return <DashboardSkeleton />;
   const curKey = monthKey(new Date());
   const curTxs = txs.filter((t) => monthKey(t.date) === curKey);
   const receitaMes = sumAmount(curTxs.filter((t) => t.type === "receita"));
   const despesaMes = sumAmount(curTxs.filter((t) => t.type === "despesa"));
   const economia = receitaMes - despesaMes;
+  const saldoAtual = sumAmount(txs.filter((t) => t.type === "receita")) - sumAmount(txs.filter((t) => t.type === "despesa"));
 
   return (
     <div className="animate-[fadeSlideIn_.25s_ease] space-y-5">
-      <BalanceCard hidden={hidden} onToggle={() => setHidden((h) => !h)} saldo={12480.5 + economia - 3050} delta={economia} />
+      <BalanceCard hidden={hidden} onToggle={() => setHidden((h) => !h)} saldo={saldoAtual} delta={economia} />
       <div className="grid grid-cols-3 gap-2">
         <StatCard label="Receitas" value={fmtShort(receitaMes)} Icon={TrendingUp} tone="success" />
         <StatCard label="Despesas" value={fmtShort(despesaMes)} Icon={TrendingDown} tone="danger" />
-        <StatCard label="Economia" value={fmtShort(economia)} Icon={PiggyBank} tone="secondary" />
+        <StatCard label="Economia" value={fmtShort(economia)} Icon={PiggyBank} tone={economia < 0 ? "danger" : "secondary"} valueTone={economia < 0 ? "danger" : null} />
       </div>
       <InsightsCard insights={insights} />
       <div className="grid gap-5 sm:grid-cols-2">
@@ -851,11 +925,11 @@ function DashboardScreen({ loading, txs, hidden, setHidden, categoryData, evolut
       </div>
       <CategoryDonut data={categoryData} />
       <EvolutionChart data={evolutionData} />
-      <UpcomingCard />
+      <UpcomingCard items={upcoming} />
       <Card pad="p-5">
         <SectionHeader title="Últimas movimentações" action="Ver todas" onAction={() => onGoTo("despesas")} />
         <div className="space-y-0.5">
-          {curTxs.slice(0, 5).map((tx) => <TxRow key={tx.id} tx={tx} />)}
+          {sortByDateDesc(curTxs).slice(0, 5).map((tx) => <TxRow key={tx.id} tx={tx} />)}
         </div>
       </Card>
     </div>
@@ -871,15 +945,27 @@ function ListScreen({ type, txs, loading, onDelete, onDuplicate, onOpenAdd }) {
   const [query, setQuery] = useState("");
 
   const base = txs.filter((t) => t.type === type);
-  const searched = query ? base.filter((t) => normalize(t.desc).includes(normalize(query))) : base;
-  const filtered = searched.filter((t) => isInRange(t.date, range, customFrom, customTo));
+  const searched = query ? base.filter((t) => normalize(t.desc).includes(normalize(query)) || normalize(catById(t.category).label).includes(normalize(query))) : base;
+  const filtered = sortByDateDesc(searched.filter((t) => isInRange(t.date, range, customFrom, customTo)));
   const total = filtered.reduce((s, t) => s + t.amount, 0);
 
   return (
     <div className="animate-[fadeSlideIn_.25s_ease] space-y-5">
       <Card pad="p-5" className="border-0" style={{ background: `color-mix(in srgb, var(--${tone}) 12%, var(--surface))` }}>
-        <p className="text-[13px] font-medium" style={{ color: "var(--text2)" }}>Total de {title.toLowerCase()} no período</p>
-        <p className="mt-1 text-[26px] font-bold tabular-nums" style={{ color: `var(--${tone})` }}>{fmt(total)}</p>
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <p className="text-[13px] font-medium" style={{ color: "var(--text2)" }}>Total de {title.toLowerCase()} no período</p>
+            <p className="mt-1 text-[26px] font-bold tabular-nums" style={{ color: `var(--${tone})` }}>{fmt(total)}</p>
+          </div>
+          <button
+            onClick={() => onOpenAdd(type)}
+            aria-label={`Adicionar ${type === "receita" ? "receita" : "despesa"}`}
+            className="flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-2 text-[13px] font-semibold text-white transition-transform duration-150 active:scale-95"
+            style={{ background: `var(--${tone})` }}
+          >
+            <Plus size={15} /> Adicionar
+          </button>
+        </div>
       </Card>
 
       <div className="relative">
@@ -947,10 +1033,10 @@ function BudgetModal({ open, onClose, onSave, existingCategories }) {
       <label className="mb-1 block text-[12px] font-medium" style={{ color: "var(--text2)" }}>Limite mensal</label>
       <div className="mb-5 flex items-center gap-2 rounded-xl border px-3.5 py-3" style={{ borderColor: "var(--border)", background: "var(--bg)" }}>
         <span className="text-[15px] font-medium" style={{ color: "var(--text2)" }}>R$</span>
-        <input inputMode="decimal" placeholder="0,00" value={limit} onChange={(e) => setLimit(e.target.value.replace(/[^0-9,]/g, ""))}
+        <input inputMode="decimal" placeholder="0,00" value={limit} onChange={(e) => setLimit(sanitizeAmountInput(e.target.value))}
           className="w-full bg-transparent text-[18px] font-semibold outline-none" style={{ color: "var(--text)" }} />
       </div>
-      <button disabled={!canSave} onClick={() => canSave && onSave({ id: `b-${Date.now()}`, category, limit: Number(limit.replace(",", ".")) })}
+      <button disabled={!canSave} onClick={() => canSave && onSave({ id: generateId("b"), category, limit: Number(limit.replace(",", ".")) })}
         className="w-full rounded-xl py-3.5 text-[15px] font-semibold text-white transition-all duration-150 disabled:opacity-40" style={{ background: "var(--primary)" }}>
         Salvar orçamento
       </button>
@@ -971,13 +1057,13 @@ function GoalModal({ open, onClose, onSave }) {
       <label className="mb-1 block text-[12px] font-medium" style={{ color: "var(--text2)" }}>Valor alvo</label>
       <div className="mb-4 flex items-center gap-2 rounded-xl border px-3.5 py-3" style={{ borderColor: "var(--border)", background: "var(--bg)" }}>
         <span className="text-[15px] font-medium" style={{ color: "var(--text2)" }}>R$</span>
-        <input inputMode="decimal" placeholder="0,00" value={target} onChange={(e) => setTarget(e.target.value.replace(/[^0-9,]/g, ""))}
+        <input inputMode="decimal" placeholder="0,00" value={target} onChange={(e) => setTarget(sanitizeAmountInput(e.target.value))}
           className="w-full bg-transparent text-[18px] font-semibold outline-none" style={{ color: "var(--text)" }} />
       </div>
       <label className="mb-1 block text-[12px] font-medium" style={{ color: "var(--text2)" }}>Prazo (opcional)</label>
       <input type="date" value={deadline} onChange={(e) => setDeadline(e.target.value)}
         className="mb-5 w-full rounded-xl border px-3.5 py-3 text-[14px] outline-none" style={{ borderColor: "var(--border)", background: "var(--bg)", color: "var(--text)" }} />
-      <button disabled={!canSave} onClick={() => canSave && onSave({ id: `g-${Date.now()}`, name: name.trim(), target: Number(target.replace(",", ".")), saved: 0, deadline: deadline || null })}
+      <button disabled={!canSave} onClick={() => canSave && onSave({ id: generateId("g"), name: name.trim(), target: Number(target.replace(",", ".")), saved: 0, deadline: deadline || null })}
         className="w-full rounded-xl py-3.5 text-[15px] font-semibold text-white transition-all duration-150 disabled:opacity-40" style={{ background: "var(--primary)" }}>
         Criar meta
       </button>
@@ -1085,14 +1171,30 @@ function NotificationsModal({ open, onClose, notifications, onSave, onTest }) {
 
 function ContributePopover({ goal, onContribute, onClose }) {
   const [value, setValue] = useState("");
+  const [error, setError] = useState(false);
+  useEscapeClose(true, onClose);
+
+  const submit = () => {
+    const n = Number(value.replace(",", "."));
+    if (!(n > 0)) { setError(true); return; }
+    onContribute(goal.id, n);
+    onClose();
+  };
+
   return (
-    <div className="mt-3 flex items-center gap-2 rounded-xl border p-2.5" style={{ borderColor: "var(--border)", background: "var(--bg)" }}>
-      <span className="pl-1 text-[13px] font-medium" style={{ color: "var(--text2)" }}>R$</span>
-      <input autoFocus inputMode="decimal" placeholder="0,00" value={value} onChange={(e) => setValue(e.target.value.replace(/[^0-9,]/g, ""))}
-        className="w-full bg-transparent text-[14px] font-semibold outline-none" style={{ color: "var(--text)" }} />
-      <button onClick={() => { const n = Number(value.replace(",", ".")); if (n > 0) onContribute(goal.id, n); onClose(); }}
-        className="rounded-lg px-3 py-1.5 text-[12.5px] font-semibold text-white" style={{ background: "var(--secondary)" }}>Adicionar</button>
-      <button onClick={onClose} aria-label="Cancelar" className="rounded-lg p-1.5"><X size={15} style={{ color: "var(--text2)" }} /></button>
+    <div className="mt-3 rounded-xl border p-2.5" style={{ borderColor: error ? "var(--danger)" : "var(--border)", background: "var(--bg)" }}>
+      <div className="flex items-center gap-2">
+        <span className="pl-1 text-[13px] font-medium" style={{ color: "var(--text2)" }}>R$</span>
+        <input
+          autoFocus inputMode="decimal" placeholder="0,00" value={value}
+          onChange={(e) => { setValue(sanitizeAmountInput(e.target.value)); setError(false); }}
+          onKeyDown={(e) => e.key === "Enter" && submit()}
+          className="w-full bg-transparent text-[14px] font-semibold outline-none" style={{ color: "var(--text)" }}
+        />
+        <button onClick={submit} className="rounded-lg px-3 py-1.5 text-[12.5px] font-semibold text-white" style={{ background: "var(--secondary)" }}>Adicionar</button>
+        <button onClick={onClose} aria-label="Cancelar" className="rounded-lg p-1.5"><X size={15} style={{ color: "var(--text2)" }} /></button>
+      </div>
+      {error && <p className="mt-1.5 pl-1 text-[12px]" style={{ color: "var(--danger)" }}>Digite um valor válido maior que zero.</p>}
     </div>
   );
 }
@@ -1113,7 +1215,7 @@ function BudgetsScreen({ progress, onAdd, onDelete }) {
               <div className="flex items-center gap-2.5"><IconBadge Icon={cat.icon} tone={cat.color} size={32} /><span className="text-[14px] font-medium" style={{ color: "var(--text)" }}>{cat.label}</span></div>
               <div className="flex items-center gap-2">
                 {b.pct >= 1 && <Tag tone="danger"><AlertTriangle size={10} />Estourou</Tag>}
-                <button onClick={() => onDelete(b.id)} aria-label="Remover orçamento" className="rounded-lg p-1.5 hover:bg-[var(--danger)]/10"><Trash2 size={14} style={{ color: "var(--text2)" }} /></button>
+                <button onClick={() => onDelete(b)} aria-label="Remover orçamento" className="rounded-lg p-1.5 hover:bg-[var(--danger)]/10"><Trash2 size={14} style={{ color: "var(--text2)" }} /></button>
               </div>
             </div>
             <ProgressBar pct={b.pct} />
@@ -1148,7 +1250,7 @@ function GoalsScreen({ goals, onAdd, onDelete, onContribute }) {
                   {g.deadline && <p className="text-[12px]" style={{ color: "var(--text2)" }}>até {new Date(g.deadline + "T00:00:00").toLocaleDateString("pt-BR", { day: "2-digit", month: "short", year: "numeric" })}</p>}
                 </div>
               </div>
-              <button onClick={() => onDelete(g.id)} aria-label="Remover meta" className="rounded-lg p-1.5 hover:bg-[var(--danger)]/10"><Trash2 size={14} style={{ color: "var(--text2)" }} /></button>
+              <button onClick={() => onDelete(g)} aria-label="Remover meta" className="rounded-lg p-1.5 hover:bg-[var(--danger)]/10"><Trash2 size={14} style={{ color: "var(--text2)" }} /></button>
             </div>
             <ProgressBar pct={pct} tone="secondary" />
             <div className="mt-1.5 flex items-center justify-between text-[12.5px]" style={{ color: "var(--text2)" }}>
@@ -1270,9 +1372,12 @@ function ConfigScreen({ dark, setDark, onReplayOnboarding, profile, onOpenProfil
       <Card pad="p-5" className="flex items-center gap-4">
         <div className="flex h-14 w-14 items-center justify-center rounded-full text-[18px] font-semibold text-white" style={{ background: "var(--primary)" }}>{initials(profile.name)}</div>
         <div className="min-w-0 flex-1">
-          <p className="truncate text-[16px] font-semibold" style={{ color: "var(--text)" }}>{profile.name}</p>
-          <p className="truncate text-[13px]" style={{ color: "var(--text2)" }}>{profile.email}</p>
+          <p className="truncate text-[16px] font-semibold" style={{ color: profile.name ? "var(--text)" : "var(--text2)" }}>{profile.name || "Adicionar nome"}</p>
+          <p className="truncate text-[13px]" style={{ color: "var(--text2)" }}>{profile.email || "Toque em “Editar perfil” para completar"}</p>
         </div>
+        <button onClick={onOpenProfile} aria-label="Editar perfil" className="shrink-0 rounded-lg p-2 transition-colors duration-150 hover:bg-[var(--bg)]">
+          <ChevronRight size={16} style={{ color: "var(--text2)" }} />
+        </button>
       </Card>
 
       <Card pad="p-2">
@@ -1303,11 +1408,61 @@ function ConfigScreen({ dark, setDark, onReplayOnboarding, profile, onOpenProfil
    CAMADA 8 — MODAIS E OVERLAYS
    ========================================================================== */
 
+/** Fecha com a tecla Esc enquanto o modal/overlay estiver ativo. */
+function useEscapeClose(active, onClose) {
+  useEffect(() => {
+    if (!active) return;
+    const handler = (e) => { if (e.key === "Escape") onClose(); };
+    document.addEventListener("keydown", handler);
+    return () => document.removeEventListener("keydown", handler);
+  }, [active, onClose]);
+}
+
+/** Prende o foco do teclado dentro do container enquanto ativo (Tab/Shift+Tab
+    não escapam para o conteúdo por trás) e devolve o foco a quem abriu o
+    modal ao fechar. Se o próprio conteúdo já tiver um autofoco (ex.: campo
+    de valor do lançamento rápido), este hook não o sobrescreve — só assume
+    o foco como reserva, depois de um pequeno atraso. */
+function useFocusTrap(active, containerRef) {
+  useEffect(() => {
+    if (!active || !containerRef.current) return;
+    const container = containerRef.current;
+    const selector = 'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    const getFocusable = () => Array.from(container.querySelectorAll(selector));
+    const previouslyFocused = document.activeElement;
+
+    const focusTimer = setTimeout(() => {
+      if (!container.contains(document.activeElement)) {
+        (getFocusable()[0] || container).focus();
+      }
+    }, 80);
+
+    const handleKeyDown = (e) => {
+      if (e.key !== "Tab") return;
+      const items = getFocusable();
+      if (!items.length) return;
+      const first = items[0], last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+
+    return () => {
+      clearTimeout(focusTimer);
+      document.removeEventListener("keydown", handleKeyDown);
+      if (previouslyFocused && typeof previouslyFocused.focus === "function") previouslyFocused.focus();
+    };
+  }, [active, containerRef]);
+}
+
 function ModalShell({ children, onClose, title }) {
+  const panelRef = useRef(null);
+  useEscapeClose(true, onClose);
+  useFocusTrap(true, panelRef);
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center" role="dialog" aria-modal="true" aria-label={title}>
       <div className="absolute inset-0 animate-[fadeIn_.2s_ease] bg-black/40 backdrop-blur-[2px]" onClick={onClose} />
-      <div className="relative z-10 w-full max-w-md animate-[slideUp_.25s_ease] rounded-t-3xl border p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:rounded-3xl" style={{ background: "var(--surface)", borderColor: "var(--border)" }}>
+      <div ref={panelRef} tabIndex={-1} className="relative z-10 w-full max-w-md animate-[slideUp_.25s_ease] rounded-t-3xl border p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] outline-none sm:rounded-3xl" style={{ background: "var(--surface)", borderColor: "var(--border)" }}>
         <div className="mb-4 flex items-center justify-between">
           <h3 className="text-[16px] font-semibold" style={{ color: "var(--text)" }}>{title}</h3>
           <button onClick={onClose} aria-label="Fechar" className="rounded-lg p-1.5 transition-colors duration-150 hover:bg-[var(--bg)]"><X size={18} style={{ color: "var(--text2)" }} /></button>
@@ -1315,6 +1470,29 @@ function ModalShell({ children, onClose, title }) {
         {children}
       </div>
     </div>
+  );
+}
+
+/** Confirmação antes de qualquer exclusão destrutiva (lançamento, orçamento,
+    meta). Reaproveita o ModalShell, então já fecha com Esc e prende o foco. */
+function ConfirmDialog({ state, onCancel }) {
+  if (!state) return null;
+  return (
+    <ModalShell onClose={onCancel} title={state.title}>
+      <p className="mb-5 text-[14px] leading-relaxed" style={{ color: "var(--text2)" }}>{state.message}</p>
+      <div className="flex gap-3">
+        <button onClick={onCancel} className="flex-1 rounded-xl border py-3 text-[14px] font-semibold transition-colors duration-150 hover:bg-[var(--bg)]" style={{ borderColor: "var(--border)", color: "var(--text)" }}>
+          Cancelar
+        </button>
+        <button
+          onClick={() => { state.onConfirm(); onCancel(); }}
+          className="flex-1 rounded-xl py-3 text-[14px] font-semibold text-white transition-transform duration-150 active:scale-[.98]"
+          style={{ background: "var(--danger)" }}
+        >
+          Excluir
+        </button>
+      </div>
+    </ModalShell>
   );
 }
 
@@ -1354,11 +1532,11 @@ function QuickAdd({ open, onClose, onSave, defaultType }) {
     if (type === "despesa" && mode === "parcelado" && installments > 1) {
       onSave({ kind: "installments", list: generateInstallments(base, installments), message: `Compra parcelada em ${installments}x` });
     } else if (mode === "recorrente") {
-      const rule = { id: `rule-${Date.now()}`, type, category, desc: desc.trim(), amount: amt, dayOfMonth, lastGenerated: monthKey(new Date()), active: true };
-      const first = { id: Date.now(), type, category, desc: desc.trim(), amount: amt, date: todayISO(), recurringId: rule.id };
+      const rule = { id: generateId("rule"), type, category, desc: desc.trim(), amount: amt, dayOfMonth, lastGenerated: monthKey(new Date()), active: true };
+      const first = { id: generateId(), type, category, desc: desc.trim(), amount: amt, date: todayISO(), recurringId: rule.id };
       onSave({ kind: "recurring", list: [first], rule, message: "Lançamento recorrente criado" });
     } else {
-      onSave({ kind: "single", list: [{ id: Date.now(), type, ...base }], message: type === "receita" ? "Receita adicionada" : "Despesa adicionada" });
+      onSave({ kind: "single", list: [{ id: generateId(), type, ...base }], message: type === "receita" ? "Receita adicionada" : "Despesa adicionada" });
     }
   };
 
@@ -1377,7 +1555,7 @@ function QuickAdd({ open, onClose, onSave, defaultType }) {
       <label className="mb-1 block text-[12px] font-medium" style={{ color: "var(--text2)" }}>Valor {mode === "parcelado" ? "total" : ""}</label>
       <div className="mb-4 flex items-center gap-2 rounded-xl border px-3.5 py-3" style={{ borderColor: "var(--border)", background: "var(--bg)" }}>
         <span className="text-[15px] font-medium" style={{ color: "var(--text2)" }}>R$</span>
-        <input ref={inputRef} inputMode="decimal" placeholder="0,00" value={amount} onChange={(e) => setAmount(e.target.value.replace(/[^0-9,]/g, ""))} className="w-full bg-transparent text-[20px] font-semibold outline-none" style={{ color: "var(--text)" }} />
+        <input ref={inputRef} inputMode="decimal" placeholder="0,00" value={amount} onChange={(e) => setAmount(sanitizeAmountInput(e.target.value))} className="w-full bg-transparent text-[20px] font-semibold outline-none" style={{ color: "var(--text)" }} />
       </div>
 
       <label className="mb-1 block text-[12px] font-medium" style={{ color: "var(--text2)" }}>Descrição</label>
@@ -1420,9 +1598,14 @@ function QuickAdd({ open, onClose, onSave, defaultType }) {
         </div>
       )}
       {mode === "recorrente" && (
-        <div className="mb-3 flex items-center justify-between rounded-xl p-3" style={{ background: "var(--bg)" }}>
-          <p className="text-[13px] font-medium" style={{ color: "var(--text)" }}>Repete todo dia</p>
-          <input type="number" min={1} max={28} value={dayOfMonth} onChange={(e) => setDayOfMonth(Math.min(28, Math.max(1, Number(e.target.value) || 1)))} className="w-16 rounded-lg border px-2 py-1.5 text-center text-[14px] outline-none" style={{ borderColor: "var(--border)", background: "var(--surface)", color: "var(--text)" }} />
+        <div className="mb-3 rounded-xl p-3" style={{ background: "var(--bg)" }}>
+          <div className="flex items-center justify-between">
+            <p className="text-[13px] font-medium" style={{ color: "var(--text)" }}>Repete todo dia</p>
+            <input type="number" min={1} max={31} value={dayOfMonth} onChange={(e) => setDayOfMonth(Math.min(31, Math.max(1, Number(e.target.value) || 1)))} className="w-16 rounded-lg border px-2 py-1.5 text-center text-[14px] outline-none" style={{ borderColor: "var(--border)", background: "var(--surface)", color: "var(--text)" }} />
+          </div>
+          {dayOfMonth > 28 && (
+            <p className="mt-2 text-[11.5px] leading-snug" style={{ color: "var(--text2)" }}>Em meses mais curtos, o lançamento cai automaticamente no último dia do mês.</p>
+          )}
         </div>
       )}
 
@@ -1436,11 +1619,14 @@ function QuickAdd({ open, onClose, onSave, defaultType }) {
 function SearchOverlay({ open, onClose, txs, onDuplicate, onDelete }) {
   const [query, setQuery] = useState("");
   const inputRef = useRef(null);
+  const containerRef = useRef(null);
   useEffect(() => { if (open) { setQuery(""); setTimeout(() => inputRef.current?.focus(), 60); } }, [open]);
+  useEscapeClose(open, onClose);
+  useFocusTrap(open, containerRef);
   if (!open) return null;
-  const results = searchTransactions(txs, query);
+  const results = sortByDateDesc(searchTransactions(txs, query));
   return (
-    <div className="fixed inset-0 z-50 flex flex-col" style={{ background: "var(--bg)" }} role="dialog" aria-modal="true" aria-label="Pesquisar">
+    <div ref={containerRef} tabIndex={-1} className="fixed inset-0 z-50 flex flex-col outline-none" style={{ background: "var(--bg)" }} role="dialog" aria-modal="true" aria-label="Pesquisar">
       <div className="flex items-center gap-2 border-b px-4 py-4" style={{ borderColor: "var(--border)" }}>
         <Search size={18} style={{ color: "var(--text2)" }} />
         <input ref={inputRef} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Buscar por descrição ou categoria..." className="flex-1 bg-transparent text-[15px] outline-none" style={{ color: "var(--text)" }} />
@@ -1479,29 +1665,53 @@ const ONBOARDING_SLIDES = [
   { mark: true, title: "Bem-vinda ao Atlas", text: "Seu dinheiro. Suas decisões. Seu futuro. Organize receitas e despesas com clareza, sem planilhas e sem complicação." },
   { Icon: Target, title: "Orçamentos e metas", text: "Defina limites por categoria e junte dinheiro para o que importa, acompanhando o progresso." },
   { Icon: PlusCircle, title: "Lançamentos em segundos", text: "Toque no botão “+”, preencha o essencial e pronto — leva menos de 15 segundos." },
+  { nameStep: true, title: "Como podemos te chamar?", text: "Usamos seu nome só para personalizar a saudação — fica salvo neste aparelho." },
 ];
 
-function Onboarding({ open, onFinish }) {
+function Onboarding({ open, initialName, onFinish }) {
   const [step, setStep] = useState(0);
-  useEffect(() => { if (open) setStep(0); }, [open]);
+  const [name, setName] = useState(initialName || "");
+  const containerRef = useRef(null);
+  useEffect(() => { if (open) { setStep(0); setName(initialName || ""); } }, [open, initialName]);
+  useEscapeClose(open, () => onFinish(null));
+  useFocusTrap(open, containerRef);
   if (!open) return null;
   const slide = ONBOARDING_SLIDES[step];
   const last = step === ONBOARDING_SLIDES.length - 1;
+  const finish = () => onFinish(name.trim() || null);
   return (
-    <div className="fixed inset-0 z-[70] flex flex-col items-center justify-between px-8 py-12" style={{ background: "var(--bg)" }}>
+    <div ref={containerRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Apresentação inicial" className="fixed inset-0 z-[70] flex flex-col items-center justify-between px-8 py-12 outline-none" style={{ background: "var(--bg)" }}>
       <div className="flex w-full justify-end">
-        <button onClick={onFinish} className="text-[13px] font-medium" style={{ color: "var(--text2)" }}>Pular</button>
+        <button onClick={() => onFinish(null)} className="text-[13px] font-medium" style={{ color: "var(--text2)" }}>Pular</button>
       </div>
       <div key={step} className="flex flex-1 animate-[fadeSlideIn_.3s_ease] flex-col items-center justify-center text-center">
-        {slide.mark ? (
-          <div className="mb-6"><AtlasMark size={96} radius={28} /></div>
+        {slide.nameStep ? (
+          <>
+            <div className="mb-6 flex h-24 w-24 items-center justify-center rounded-3xl text-[26px] font-semibold text-white" style={{ background: "var(--primary)" }}>
+              {initials(name || "?")}
+            </div>
+            <h2 className="mb-2 text-[22px] font-bold" style={{ color: "var(--text)" }}>{slide.title}</h2>
+            <p className="mb-5 max-w-xs text-[14.5px] leading-relaxed" style={{ color: "var(--text2)" }}>{slide.text}</p>
+            <input
+              autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Seu nome"
+              onKeyDown={(e) => e.key === "Enter" && finish()}
+              className="w-full max-w-xs rounded-xl border px-3.5 py-3 text-center text-[16px] font-medium outline-none transition-colors duration-150 focus:border-[var(--primary)]"
+              style={{ borderColor: "var(--border)", background: "var(--surface)", color: "var(--text)" }}
+            />
+          </>
         ) : (
-          <div className="mb-6 flex h-24 w-24 items-center justify-center rounded-3xl" style={{ background: "var(--primarySoft)", color: "var(--primary)" }}>
-            <slide.Icon size={40} />
-          </div>
+          <>
+            {slide.mark ? (
+              <div className="mb-6"><AtlasMark size={96} radius={28} /></div>
+            ) : (
+              <div className="mb-6 flex h-24 w-24 items-center justify-center rounded-3xl" style={{ background: "var(--primarySoft)", color: "var(--primary)" }}>
+                <slide.Icon size={40} />
+              </div>
+            )}
+            <h2 className="mb-2 text-[22px] font-bold" style={{ color: "var(--text)" }}>{slide.title}</h2>
+            <p className="max-w-xs text-[14.5px] leading-relaxed" style={{ color: "var(--text2)" }}>{slide.text}</p>
+          </>
         )}
-        <h2 className="mb-2 text-[22px] font-bold" style={{ color: "var(--text)" }}>{slide.title}</h2>
-        <p className="max-w-xs text-[14.5px] leading-relaxed" style={{ color: "var(--text2)" }}>{slide.text}</p>
       </div>
       <div className="w-full max-w-sm">
         <div className="mb-6 flex justify-center gap-1.5">
@@ -1509,8 +1719,8 @@ function Onboarding({ open, onFinish }) {
         </div>
         <div className="flex items-center gap-3">
           {step > 0 && <button onClick={() => setStep((s) => s - 1)} className="flex h-12 w-12 items-center justify-center rounded-xl border" style={{ borderColor: "var(--border)" }}><ChevronLeft size={18} style={{ color: "var(--text2)" }} /></button>}
-          <button onClick={() => (last ? onFinish() : setStep((s) => s + 1))} className="flex-1 rounded-xl py-3.5 text-[15px] font-semibold text-white transition-transform duration-150 active:scale-[.98]" style={{ background: "var(--primary)" }}>
-            {last ? "Começar" : "Continuar"}
+          <button onClick={() => (last ? finish() : setStep((s) => s + 1))} className="flex-1 rounded-xl py-3.5 text-[15px] font-semibold text-white transition-transform duration-150 active:scale-[.98]" style={{ background: "var(--primary)" }}>
+            {last ? "Concluir" : "Continuar"}
           </button>
         </div>
       </div>
@@ -1522,17 +1732,11 @@ function Onboarding({ open, onFinish }) {
    CAMADA 9 — NAVEGAÇÃO E LAYOUT
    ========================================================================== */
 
-function BottomNav({ tab, setTab, onAdd }) {
+function BottomNav({ tab, setTab }) {
   return (
     <nav className="fixed inset-x-0 bottom-0 z-40 border-t px-1 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 backdrop-blur-lg lg:hidden" style={{ background: "color-mix(in srgb, var(--surface) 92%, transparent)", borderColor: "var(--border)" }} aria-label="Navegação principal">
-      <div className="mx-auto grid max-w-md grid-cols-6 items-center">
-        {NAV.slice(0, 2).map((n) => <NavBtn key={n.id} n={n} tab={tab} setTab={setTab} />)}
-        <div className="flex items-center justify-center">
-          <button onClick={onAdd} aria-label="Adicionar movimentação" className="relative -top-5 flex h-14 w-14 items-center justify-center rounded-full text-white shadow-lg transition-transform duration-150 active:scale-95" style={{ background: "var(--primary)", boxShadow: "0 8px 20px -4px color-mix(in srgb, var(--primary) 60%, transparent)" }}>
-            <Plus size={24} />
-          </button>
-        </div>
-        {NAV.slice(2).map((n) => <NavBtn key={n.id} n={n} tab={tab} setTab={setTab} />)}
+      <div className="mx-auto grid max-w-md grid-cols-5 items-center">
+        {NAV.map((n) => <NavBtn key={n.id} n={n} tab={tab} setTab={setTab} />)}
       </div>
     </nav>
   );
@@ -1555,7 +1759,7 @@ function NavBtn({ n, tab, setTab }) {
 }
 
 
-function Sidebar({ tab, setTab, onAdd, dark, setDark }) {
+function Sidebar({ tab, setTab, onAdd, dark, setDark, ready }) {
   return (
     <aside className="fixed inset-y-0 left-0 z-40 hidden w-60 flex-col border-r px-4 py-6 lg:flex" style={{ background: "var(--surface)", borderColor: "var(--border)" }}>
       <div className="mb-8 flex items-center gap-2.5 px-2">
@@ -1565,7 +1769,7 @@ function Sidebar({ tab, setTab, onAdd, dark, setDark }) {
           <p className="truncate text-[10.5px]" style={{ color: "var(--text2)" }}>Seu dinheiro. Seu futuro.</p>
         </div>
       </div>
-      <button onClick={onAdd} className="mb-6 flex items-center justify-center gap-2 rounded-xl py-2.5 text-[14px] font-semibold text-white transition-transform duration-150 active:scale-[.98]" style={{ background: "var(--primary)" }}>
+      <button onClick={onAdd} disabled={!ready} className="mb-6 flex items-center justify-center gap-2 rounded-xl py-2.5 text-[14px] font-semibold text-white transition-transform duration-150 active:scale-[.98] disabled:opacity-50" style={{ background: "var(--primary)" }}>
         <Plus size={16} /> Adicionar
       </button>
       <div className="flex flex-1 flex-col gap-1">
@@ -1585,11 +1789,11 @@ function Sidebar({ tab, setTab, onAdd, dark, setDark }) {
   );
 }
 
-function Header({ dark, setDark, title, onSearch, onOpenNotifications, hasAlerts }) {
+function Header({ dark, setDark, title, onSearch, onOpenNotifications, hasAlerts, onAdd, ready }) {
   return (
     <header className="sticky top-0 z-30 flex items-center justify-between px-5 pb-2 pt-5 lg:px-8" style={{ background: "var(--bg)" }}>
       <div>
-        <p className="text-[12.5px] font-medium" style={{ color: "var(--text2)" }}>Boa tarde,</p>
+        <p className="text-[12.5px] font-medium" style={{ color: "var(--text2)" }}>{greetingForHour()}</p>
         <h1 className="text-[20px] font-bold tracking-tight" style={{ color: "var(--text)" }}>{title}</h1>
       </div>
       <div className="flex items-center gap-2">
@@ -1600,6 +1804,9 @@ function Header({ dark, setDark, title, onSearch, onOpenNotifications, hasAlerts
         </button>
         <button onClick={() => setDark((d) => !d)} aria-label="Alternar tema" className="flex h-10 w-10 items-center justify-center rounded-full border transition-colors duration-150 hover:bg-[var(--surface)] lg:hidden" style={{ borderColor: "var(--border)" }}>
           {dark ? <Sun size={17} style={{ color: "var(--text2)" }} /> : <Moon size={17} style={{ color: "var(--text2)" }} />}
+        </button>
+        <button onClick={onAdd} disabled={!ready} aria-label="Adicionar movimentação" className="flex h-10 w-10 items-center justify-center rounded-full text-white shadow-sm transition-transform duration-150 active:scale-95 disabled:opacity-50 lg:hidden" style={{ background: "var(--primary)" }}>
+          <Plus size={19} />
         </button>
       </div>
     </header>
@@ -1622,14 +1829,28 @@ export default function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [toast, setToast] = useState("");
   const [modals, setModals] = useState({ budget: false, goal: false });
+  const [confirmState, setConfirmState] = useState(null);
+  const requestDelete = (title, message, onConfirm) => setConfirmState({ title, message, onConfirm });
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [notificationsModalOpen, setNotificationsModalOpen] = useState(false);
   const notifiedRef = useRef(new Set());
 
+  const anyOverlayOpen = modalOpen || searchOpen || profileModalOpen || notificationsModalOpen
+    || modals.budget || modals.goal || !!confirmState || (store.ready && !store.settings.onboardingSeen);
+  useEffect(() => {
+    document.body.style.overflow = anyOverlayOpen ? "hidden" : "";
+    return () => { document.body.style.overflow = ""; };
+  }, [anyOverlayOpen]);
+
   const showToast = (msg) => { setToast(msg); setTimeout(() => setToast(""), 2200); };
 
+  useEffect(() => {
+    if (store.saveError > 0) showToast("Não foi possível salvar — verifique o espaço de armazenamento do navegador");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [store.saveError]);
+
   const goTo = (t, sub) => { setTab(t); if (sub) setReportSubTab(sub); };
-  const openAdd = (type) => { setModalType(type); setModalOpen(true); };
+  const openAdd = (type) => { if (!store.ready) return; setModalType(type); setModalOpen(true); };
 
   const handleQuickAddSave = (result) => {
     store.addTransactions(result.list);
@@ -1638,7 +1859,22 @@ export default function App() {
     showToast(result.message);
   };
   const handleDuplicate = (tx) => { store.duplicateTransaction(tx); showToast("Lançamento duplicado"); };
-  const handleDelete = (id) => { store.deleteTransaction(id); showToast("Lançamento excluído"); };
+  const handleDelete = (tx) => requestDelete(
+    "Excluir lançamento",
+    `Tem certeza que deseja excluir "${tx.desc}"? Essa ação não pode ser desfeita.`,
+    () => { store.deleteTransaction(tx.id); showToast("Lançamento excluído"); }
+  );
+  const handleDeleteBudget = (b) => requestDelete(
+    "Remover orçamento",
+    `Remover o orçamento de ${catById(b.category).label}?`,
+    () => { store.deleteBudget(b.id); showToast("Orçamento removido"); }
+  );
+  const handleDeleteGoal = (g) => requestDelete(
+    "Remover meta",
+    `Remover a meta "${g.name}"? O valor já guardado não é afetado — só o acompanhamento da meta é removido.`,
+    () => { store.deleteGoal(g.id); showToast("Meta removida"); }
+  );
+  const handleContributeGoal = (id, amount) => { store.contributeGoal(id, amount); showToast("Valor adicionado à meta"); };
 
   const handleSaveProfile = (profile) => { store.patchSettings({ profile }); setProfileModalOpen(false); showToast("Perfil atualizado"); };
   const handleSaveNotifications = (notifications) => { store.patchSettings({ notifications }); setNotificationsModalOpen(false); showToast("Preferências salvas"); };
@@ -1665,6 +1901,7 @@ export default function App() {
 
   const insights = useMemo(() => computeInsights(store.txs), [store.txs]);
   const budgetProgress = useMemo(() => computeBudgetProgress(store.budgets, store.txs), [store.budgets, store.txs]);
+  const upcoming = useMemo(() => computeUpcoming(store.rules), [store.rules]);
   const hasActiveAlerts = budgetProgress.some((b) => b.pct >= 1);
 
   useEffect(() => {
@@ -1713,9 +1950,18 @@ export default function App() {
         ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 8px; }
       `}</style>
 
-      {store.ready && <Onboarding open={!store.settings.onboardingSeen} onFinish={() => store.patchSettings({ onboardingSeen: true })} />}
+      {store.ready && (
+        <Onboarding
+          open={!store.settings.onboardingSeen}
+          initialName={store.settings.profile.name}
+          onFinish={(name) => store.patchSettings({
+            onboardingSeen: true,
+            ...(name ? { profile: { ...store.settings.profile, name } } : {}),
+          })}
+        />
+      )}
 
-      <Sidebar tab={tab} setTab={setTab} onAdd={() => openAdd("despesa")} dark={store.settings.dark} setDark={setDark} />
+      <Sidebar tab={tab} setTab={setTab} onAdd={() => openAdd("despesa")} dark={store.settings.dark} setDark={setDark} ready={store.ready} />
 
       <div className="lg:pl-60">
         <Header
@@ -1724,13 +1970,15 @@ export default function App() {
           onSearch={() => setSearchOpen(true)}
           onOpenNotifications={() => setNotificationsModalOpen(true)}
           hasAlerts={hasActiveAlerts}
+          onAdd={() => openAdd(tab === "receitas" ? "receita" : "despesa")}
+          ready={store.ready}
         />
         <main className="mx-auto max-w-2xl px-5 pb-28 pt-2 lg:px-8 lg:pb-10">
           {tab === "dashboard" && (
             <DashboardScreen
               loading={!store.ready} txs={store.txs} hidden={hidden} setHidden={setHidden}
               categoryData={categoryData} evolutionData={evolutionData} insights={insights}
-              budgetProgress={budgetProgress} goals={store.goals} onGoTo={goTo}
+              budgetProgress={budgetProgress} goals={store.goals} upcoming={upcoming} onGoTo={goTo}
             />
           )}
           {tab === "receitas" && <ListScreen type="receita" txs={store.txs} loading={!store.ready} onDelete={handleDelete} onDuplicate={handleDuplicate} onOpenAdd={openAdd} />}
@@ -1739,8 +1987,8 @@ export default function App() {
             <ReportsScreen
               subTab={reportSubTab} setSubTab={setReportSubTab} categoryData={categoryData} evolutionData={evolutionData}
               budgetProgress={budgetProgress} goals={store.goals} txs={store.txs} loading={!store.ready}
-              onAddBudget={store.saveBudget} onDeleteBudget={store.deleteBudget}
-              onAddGoal={store.saveGoal} onDeleteGoal={store.deleteGoal} onContributeGoal={store.contributeGoal}
+              onAddBudget={store.saveBudget} onDeleteBudget={handleDeleteBudget}
+              onAddGoal={store.saveGoal} onDeleteGoal={handleDeleteGoal} onContributeGoal={handleContributeGoal}
               modals={modals} setModals={setModals}
             />
           )}
@@ -1755,11 +2003,12 @@ export default function App() {
         </main>
       </div>
 
-      <BottomNav tab={tab} setTab={setTab} onAdd={() => openAdd(tab === "receitas" ? "receita" : "despesa")} />
+      <BottomNav tab={tab} setTab={setTab} />
       <QuickAdd open={modalOpen} onClose={() => setModalOpen(false)} onSave={handleQuickAddSave} defaultType={modalType} />
       <SearchOverlay open={searchOpen} onClose={() => setSearchOpen(false)} txs={store.txs} onDuplicate={handleDuplicate} onDelete={handleDelete} />
       <ProfileModal open={profileModalOpen} onClose={() => setProfileModalOpen(false)} profile={store.settings.profile} onSave={handleSaveProfile} />
       <NotificationsModal open={notificationsModalOpen} onClose={() => setNotificationsModalOpen(false)} notifications={store.settings.notifications} onSave={handleSaveNotifications} onTest={handleTestNotification} />
+      <ConfirmDialog state={confirmState} onCancel={() => setConfirmState(null)} />
       <Toast message={toast} />
     </div>
   );
