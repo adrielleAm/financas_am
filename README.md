@@ -9,7 +9,7 @@ App de controle financeiro pessoal em React + Vite: dashboard com insights locai
 Pré-requisito: Node.js 18.18+ (recomendado 20 — veja `.nvmrc`) e um projeto Supabase configurado (veja "Autenticação e persistência de dados" abaixo — **obrigatório**, o app exige login).
 
 ```bash
-cp .env.example .env   # preencha VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY
+cp .env.example .env   # preencha SUPABASE_URL e SUPABASE_ANON_KEY
 npm install
 npm run dev
 ```
@@ -89,8 +89,8 @@ O Atlas exige login (e-mail e senha, via Supabase Auth) — não há mais modo c
 2. Rode `supabase/schema.sql` no SQL Editor do projeto
 3. Copie a `Project URL` e a `anon public key` (Settings → API) para o seu `.env`:
    ```
-   VITE_SUPABASE_URL=https://SEU-PROJETO.supabase.co
-   VITE_SUPABASE_ANON_KEY=sua-anon-key
+   SUPABASE_URL=https://SEU-PROJETO.supabase.co
+   SUPABASE_ANON_KEY=sua-anon-key
    ```
 4. Sem essas variáveis, o app mostra uma tela de "configuração pendente" em vez de travar.
 
