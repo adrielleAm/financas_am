@@ -135,10 +135,10 @@ function sendNotification(title, body, onFallback) {
    em supabase/schema.sql; plano completo em docs/SUPABASE_MIGRATION.md.
    ========================================================================== */
 
-const SUPABASE_URL = import.meta.env.SUPABASE_URL;
-const SUPABASE_ANON_KEY = import.meta.env.SUPABASE_ANON_KEY;
-const supabaseConfigured = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
-const supabase = supabaseConfigured ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
+const VITE_SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
+const VITE_SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
+const supabaseConfigured = Boolean(VITE_SUPABASE_URL && VITE_SUPABASE_ANON_KEY);
+const supabase = supabaseConfigured ? createClient(VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY) : null;
 
 const TABLES = { transactions: "transactions", budgets: "budgets", goals: "goals", rules: "recurring_rules" };
 
@@ -1933,7 +1933,7 @@ function SupabaseSetupNeeded() {
       <AtlasMark size={64} radius={18} />
       <h1 className="text-[20px] font-bold text-white">Configuração do Supabase pendente</h1>
       <p className="max-w-sm text-[14px] leading-relaxed" style={{ color: "#94A3B8" }}>
-        Defina <code>SUPABASE_URL</code> e <code>SUPABASE_ANON_KEY</code> no arquivo <code>.env</code> (veja <code>.env.example</code> e <code>docs/SUPABASE_MIGRATION.md</code>) para o Atlas conseguir se conectar ao banco de dados.
+        Defina <code>VITE_SUPABASE_URL</code> e <code>VITE_SUPABASE_ANON_KEY</code> no arquivo <code>.env</code> (veja <code>.env.example</code> e <code>docs/SUPABASE_MIGRATION.md</code>) para o Atlas conseguir se conectar ao banco de dados.
       </p>
     </div>
   );

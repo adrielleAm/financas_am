@@ -135,8 +135,8 @@ permanente entre os dois sistemas.
 
 ### Novas variáveis de ambiente
 ```
-SUPABASE_URL=
-SUPABASE_ANON_KEY=
+VITE_SUPABASE_URL=
+VITE_SUPABASE_ANON_KEY=
 ```
 A `anon key` é segura para expor no cliente — ela só funciona dentro do que
 as políticas de RLS permitirem. A `service_role key` (acesso total, sem RLS)
