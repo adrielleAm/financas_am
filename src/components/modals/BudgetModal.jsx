@@ -1,6 +1,7 @@
 import { sanitizeAmountInput, generateId } from "@/utils/helpers";
 import { useState, useEffect } from "react";
 import { CATEGORIES } from "@/constants/categories";
+import { ModalShell } from "@/components/modals/ModalShell";
 
 
 export function BudgetModal({ open, onClose, onSave, existingCategories }) {
