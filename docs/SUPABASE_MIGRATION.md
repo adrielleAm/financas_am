@@ -234,3 +234,8 @@ definitivo, principalmente se o app crescer.
 - [ ] Conferir no painel que RLS está **habilitado** nas 5 tabelas
 - [ ] Copiar a `Project URL` e a `anon public key` (Settings → API)
 - [ ] Decidir as 3 questões da seção 6 antes de eu começar a Fase 1
+
+## 12. Atualização pós-migração: tabela `cards`
+
+Depois da migração inicial, foi adicionada a feature de **cartões de crédito**: uma nova tabela `cards` (nome, cor, dia de vencimento, dia de fechamento opcional) e a coluna `transactions.card_id`, ambas já incluídas em `supabase/schema.sql` com RLS. Se você rodou o schema antes desta atualização, rode novamente o arquivo inteiro — os comandos usam `create table`/`add column`, então em um projeto que já tinha as tabelas antigas pode ser necessário aplicar só o trecho novo manualmente (a parte de `cards` no final do arquivo).
+

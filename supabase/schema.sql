@@ -82,10 +82,30 @@ create table public.recurring_rules (
   created_at timestamptz not null default now()
 );
 
+-- Cartões de crédito — usados para agrupar despesas e calcular a fatura em
+-- "Próximos vencimentos". closing_day é opcional: sem ele, o valor mostrado
+-- é uma estimativa (soma do mês corrente); com ele, o cálculo respeita o
+-- ciclo de fechamento de verdade.
+create table public.cards (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users (id) on delete cascade,
+  name text not null,
+  color text not null default 'primary',
+  due_day smallint not null check (due_day between 1 and 31),
+  closing_day smallint check (closing_day between 1 and 31),
+  created_at timestamptz not null default now()
+);
+
 -- Liga transactions.recurring_id -> recurring_rules.id agora que a tabela existe
 alter table public.transactions
   add constraint transactions_recurring_fk
   foreign key (recurring_id) references public.recurring_rules (id) on delete set null;
+
+-- Liga cada lançamento a um cartão (opcional). on delete set null: excluir
+-- um cartão nunca apaga lançamentos, só os desvincula dele.
+alter table public.transactions
+  add column card_id uuid references public.cards (id) on delete set null;
+create index transactions_card_idx on public.transactions (card_id);
 
 -- ============================================================================
 -- ROW LEVEL SECURITY — cada usuário só acessa as próprias linhas.
@@ -98,6 +118,7 @@ alter table public.transactions enable row level security;
 alter table public.budgets enable row level security;
 alter table public.goals enable row level security;
 alter table public.recurring_rules enable row level security;
+alter table public.cards enable row level security;
 
 create policy "profiles_select_own" on public.profiles
   for select using (auth.uid() = id);
@@ -116,6 +137,9 @@ create policy "goals_all_own" on public.goals
   for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
 
 create policy "recurring_rules_all_own" on public.recurring_rules
+  for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+
+create policy "cards_all_own" on public.cards
   for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
 
 -- ============================================================================
