@@ -54,6 +54,13 @@ export function ResetPasswordScreen({ auth }) {
           {loading ? <Loader2 size={18} className="animate-spin" /> : "Salvar nova senha"}
         </button>
       </form>
+      <button
+  onClick={() => auth.signOut()}
+  className="mt-6 text-[13px] font-medium"
+  style={{ color: "#64748B" }}
+>
+  Cancelar e voltar para o login
+</button>
     </div>
   );
 }

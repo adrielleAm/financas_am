@@ -18,7 +18,7 @@ export function ChangePasswordModal({ open, onClose, email, auth, onSuccess }) {
     if (next !== confirm) { setError("As senhas não coincidem."); return; }
     setLoading(true);
     const reauthError = await auth.reauthenticate(email, current);
-    if (reauthError) { setLoading(false); setError("Senha atual incorreta."); return; }
+    if (reauthError) { setLoading(false);   setError(reauthError.includes("Invalid login credentials") ? "Senha atual incorreta." : translateAuthError(reauthError)); return; }
     const updateError = await auth.updatePassword(next);
     setLoading(false);
     if (updateError) { setError(translateAuthError(updateError)); return; }

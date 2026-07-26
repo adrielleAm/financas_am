@@ -152,12 +152,17 @@ export function useFinanceStore(userId) {
     updateRow(TABLES.goals, id, { saved: newSaved }).then(noteResult);
   };
 
-  const saveCard = (card) => {
-    const exists = cards.some((c) => c.id === card.id);
-    setCards((prev) => (exists ? prev.map((c) => (c.id === card.id ? card : c)) : [...prev, card]));
-    const row = cardToRow(card, userId);
-    (exists ? updateRow(TABLES.cards, card.id, row) : insertRow(TABLES.cards, row)).then(noteResult);
-  };
+ // saveCard agora é assíncrona e devolve se deu certo — quem chama pode
+// aguardar antes de fechar o modal, fechando a janela de corrida onde a
+// transação poderia referenciar um card_id que ainda não existe no banco.
+const saveCard = async (card) => {
+  const exists = cards.some((c) => c.id === card.id);
+  setCards((prev) => (exists ? prev.map((c) => (c.id === card.id ? card : c)) : [...prev, card]));
+  const row = cardToRow(card, userId);
+  const ok = await (exists ? updateRow(TABLES.cards, card.id, row) : insertRow(TABLES.cards, row));
+  noteResult(ok);
+  return ok;
+};
   const deleteCard = (id) => {
     setCards((prev) => prev.filter((c) => c.id !== id));
     setTxs((prev) => prev.map((t) => (t.cardId === id ? { ...t, cardId: undefined } : t)));
